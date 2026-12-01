@@ -1,0 +1,702 @@
+---
+title: "05_sim2_territory_access"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+
+```{r development, include=FALSE}
+library(testthat)
+```
+
+```{r development-load}
+pkgload::load_all(export_all = FALSE)
+```
+
+
+# get_commune_geometry
+
+```{r function-get_commune_geometry}
+#' Get municipality geometry
+#'
+#' @param con PostgreSQL connection
+#' @param commune_name Municipality name
+#' @param schema Schema name
+#' @param table Commune table
+#'
+#' @return sf polygon
+#' @export
+get_commune_geometry <- function(
+    con,
+    commune_name,
+    schema = "r300_territoire_sage",
+    table = "commune"
+) {
+
+  sql <- glue::glue(
+    "
+    SELECT *
+    FROM {schema}.{table}
+    WHERE nom = '{commune_name}'
+    "
+  )
+
+  sf::st_read(
+    con,
+    query = sql,
+    quiet = TRUE
+  )
+
+}
+```
+
+
+# get_masse_eau_geometry
+
+```{r function-get_masse_eau_geometry}
+
+#' Get water body geometry
+#'
+#' @param con PostgreSQL connection.
+#' @param code_me Water body code.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return sf object.
+#' @export
+get_masse_eau_geometry <- function(
+    con,
+    code_me,
+    schema = "r300_territoire_sage",
+    table = "masses_eau"
+) {
+
+  sql <- glue::glue_sql(
+    "
+    SELECT *
+    FROM {`schema`}.{`table`}
+    WHERE cdbvspemdo = {code_me}
+    ",
+    code_me = code_me,
+    .con = con
+  )
+
+  sf::st_read(
+    con,
+    query = sql,
+    quiet = TRUE
+  )
+
+}
+
+```
+
+
+```{r function-get_sim2_from_commune}
+
+#' Extract SIM2 data for a municipality
+#'
+#' @param con PostgreSQL connection
+#' @param commune_name Municipality name
+#'
+#' @return data.frame
+#' @export
+get_sim2_from_commune <- function(
+    con,
+    commune_name
+) {
+
+  polygone <- get_commune_geometry(
+    con,
+    commune_name
+  )
+
+  get_sim2_from_polygon_postgis(
+    con,
+    polygon = polygone
+  )
+
+}
+
+```
+
+
+# get_sim2_from_masse_eau
+
+```{r function-get_sim2_from_masse_eau}
+
+#' Extract SIM2 data for a water body
+#'
+#' @param con PostgreSQL connection.
+#' @param code_me Water body code.
+#'
+#' @return data.frame.
+#' @export
+get_sim2_from_masse_eau <- function(
+    con,
+    code_me
+) {
+
+  polygone <- get_masse_eau_geometry(
+    con = con,
+    code_me = code_me
+  )
+
+  get_sim2_from_polygon_postgis(
+    con = con,
+    polygon = polygone
+  )
+
+}
+
+
+
+```
+
+# get_sim2_climatology
+
+```{r function-get_sim2_climatology}
+
+#' Compute climatological normal
+#'
+#' @param data SIM2 data
+#' @param variable Variable name
+#' @param ref_start Start year
+#' @param ref_end End year
+#'
+#' @return data.frame
+#' @export
+get_sim2_climatology <- function(
+    data,
+    variable,
+    ref_start = 1991,
+    ref_end = 2020
+) {
+
+  ref <- subset(
+    data,
+    annee >= ref_start &
+      annee <= ref_end
+  )
+
+  aggregate(
+    ref[[variable]],
+    by = list(
+      mois = ref$mois
+    ),
+    FUN = mean,
+    na.rm = TRUE
+  )
+
+}
+
+```
+
+
+# get_sim2_anomaly
+
+```{r function-get_sim2_anomaly}
+
+#' Compute climate anomaly
+#'
+#' @param observed Observed value
+#' @param normal Climatic normal
+#'
+#' @return numeric
+#' @export
+get_sim2_anomaly <- function(
+    observed,
+    normal
+) {
+
+  observed - normal
+
+}
+
+
+```
+
+
+```{r function-get_sim2_from_polygon_postgis}
+#' Extract SIM2 data on a polygon
+#'
+#' @param con PostgreSQL connection.
+#' @param polygon sf polygon.
+#' @param variable Variable to aggregate.
+#' @param schema Schema name.
+#' @param grid_table SIM2 grid table.
+#' @param data_table SIM2 data table.
+#'
+#' @return data.frame
+#' @export
+get_sim2_from_polygon_postgis <- function(
+    con,
+    polygon,
+    variable = "preliq",
+    schema = "meteo",
+    grid_table = "sim2_grille",
+    data_table = "sim2_quotidien"
+) {
+
+  grid <- read_sf(
+    con,
+    schema = schema,
+    table = grid_table
+  )
+
+  cells <- extract_sim2_on_polygon(
+    grid,
+    polygon
+  )
+
+  if(nrow(cells) == 0) {
+    stop("No SIM2 cells intersect polygon.")
+  }
+
+  all_series <- lapply(
+    seq_len(nrow(cells)),
+    function(i) {
+
+      get_sim2_daily_series(
+        con = con,
+        lambx = cells$lambx[i],
+        lamby = cells$lamby[i],
+        schema = schema,
+        table = data_table
+      )
+
+    }
+  )
+
+  do.call(
+    rbind,
+    all_series
+  )
+
+}
+```
+
+# get_sim2_hydrological_statistics 
+
+```{r function-get_sim2_hydrological_statistics }
+
+
+#' Calculate SIM2 hydrological precipitation statistics
+#'
+#' Calculates observed precipitation totals and climatological
+#' normals directly in PostgreSQL for a selection of SIM2 grid cells.
+#'
+#' @param con PostgreSQL connection.
+#' @param sim2_grid sf object containing lambx and lamby.
+#' @param date_debut_hydro_year First day of the selected
+#' hydrological year.
+#' @param variable SIM2 variable. Default: "preliq".
+#' @param reference_period Hydrological years used for the
+#' climatological normal. Default: c(1991, 2020).
+#' @param mois Optional vector of calendar months (1 to 12).
+#' NULL means all months.
+#' @param schema Database schema. Default: "meteo".
+#' @param table Database table. Default: "sim2_quotidien".
+#'
+#' @return A data.frame containing lambx, lamby, cumul,
+#' normale and ratio.
+#'
+#' @details
+#'
+#' All aggregations are performed directly in PostgreSQL.
+#' Hydrological years are labelled by their ending calendar year.
+#'
+#' For a hydrological year starting in September, for example,
+#' September 2025 to August 2026 is labelled 2026.
+#'
+#' The climatological normal is calculated from the mean of
+#' annual precipitation totals over the selected months.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' stats <- get_sim2_hydrological_statistics(
+#'   con = con,
+#'   sim2_grid = sim2_grid,
+#'   date_debut_hydro_year = as.Date("2025-09-01"),
+#'   mois = c(1, 2, 3)
+#' )
+#'
+#' }
+#'
+#' @export
+get_sim2_hydrological_statistics <- function(
+    con,
+    sim2_grid,
+    date_debut_hydro_year,
+    variable = "preliq",
+    reference_period = c(1991, 2020),
+    mois = NULL,
+    schema = "meteo",
+    table = "sim2_quotidien"
+) {
+
+  # --------------------------------------------------
+  # 1. Vérifications
+  # --------------------------------------------------
+
+  if (!inherits(sim2_grid, "sf")) {
+    stop("sim2_grid must be an sf object.")
+  }
+
+  required_columns <- c("lambx", "lamby")
+
+  if (!all(required_columns %in% names(sim2_grid))) {
+    stop("sim2_grid must contain lambx and lamby.")
+  }
+
+  if (nrow(sim2_grid) == 0) {
+    stop("sim2_grid contains no cells.")
+  }
+
+  date_debut_hydro_year <- as.Date(
+    date_debut_hydro_year
+  )
+
+  if (length(date_debut_hydro_year) != 1 ||
+      is.na(date_debut_hydro_year)) {
+    stop("Invalid hydrological year start date.")
+  }
+
+  # On conserve la convention d'une année hydrologique
+  # débutant le premier jour d'un mois.
+  if (format(date_debut_hydro_year, "%d") != "01") {
+    stop("date_debut_hydro_year must be the first day of a month.")
+  }
+
+  if (length(reference_period) != 2 ||
+      anyNA(reference_period) ||
+      reference_period[1] > reference_period[2] ||
+      any(reference_period != as.integer(reference_period))) {
+    stop("reference_period must contain two valid ordered years.")
+  }
+
+  if (is.null(mois)) {
+    mois <- 1:12
+  }
+
+  if (!is.numeric(mois) ||
+      length(mois) == 0 ||
+      anyNA(mois) ||
+      any(!is.finite(mois)) ||
+      any(mois != as.integer(mois)) ||
+      any(mois < 1 | mois > 12) ||
+      anyDuplicated(mois)) {
+    stop("mois must contain unique integers between 1 and 12.")
+  }
+
+  mois <- sort(as.integer(mois))
+
+  # --------------------------------------------------
+  # 2. Dates de référence
+  # --------------------------------------------------
+
+  date_fin_hydro_year <- seq(
+    date_debut_hydro_year,
+    by = "12 months",
+    length.out = 2
+  )[2]
+
+  mois_debut <- as.integer(
+    format(date_debut_hydro_year, "%m")
+  )
+
+  jour_debut <- as.integer(
+    format(date_debut_hydro_year, "%d")
+  )
+
+  # Une année hydrologique portant le numéro 1991
+  # commence en 1990 au mois de début hydrologique.
+  date_debut_reference <- as.Date(
+    sprintf(
+      "%04d-%02d-%02d",
+      reference_period[1] - 1,
+      mois_debut,
+      jour_debut
+    )
+  )
+
+  date_fin_reference <- as.Date(
+    sprintf(
+      "%04d-%02d-%02d",
+      reference_period[2],
+      mois_debut,
+      jour_debut
+    )
+  )
+
+  date_min <- min(
+    date_debut_reference,
+    date_debut_hydro_year
+  )
+
+  date_max <- max(
+    date_fin_reference,
+    date_fin_hydro_year
+  )
+
+  # Numéro de l'année hydrologique sélectionnée
+  hydro_year_selected <- as.integer(
+    format(date_fin_hydro_year, "%Y")
+  )
+
+  # --------------------------------------------------
+  # 3. Vérification des colonnes SQL
+  # --------------------------------------------------
+
+table_id <- DBI::Id(schema = schema, table = table)
+
+table_sql <- as.character(
+  DBI::dbQuoteIdentifier(con, table_id)
+)
+
+champs <- names(
+  DBI::dbGetQuery(
+    con,
+    paste0("SELECT * FROM ", table_sql, " LIMIT 0")
+  )
+)
+
+  champs_requis <- c(
+    "lambx",
+    "lamby",
+    "date",
+    variable
+  )
+
+  if (!all(champs_requis %in% champs)) {
+    stop(
+      paste(
+        "Missing columns in SIM2 table:",
+        paste(
+          setdiff(champs_requis, champs),
+          collapse = ", "
+        )
+      )
+    )
+  }
+
+  # --------------------------------------------------
+  # 4. Préparation des identifiants des mailles
+  # --------------------------------------------------
+
+  mailles <- unique(
+    as.data.frame(
+      sf::st_drop_geometry(sim2_grid)[
+        ,
+        c("lambx", "lamby"),
+        drop = FALSE
+      ]
+    )
+  )
+
+  if (anyNA(mailles)) {
+    stop("lambx and lamby must not contain NA values.")
+  }
+
+  if (!all(vapply(
+    mailles,
+    is.numeric,
+    logical(1)
+  ))) {
+    stop("lambx and lamby must be numeric.")
+  }
+
+  # Valeurs numériques validées avant insertion dans VALUES
+  valeurs_sql <- vapply(
+    seq_len(nrow(mailles)),
+    function(i) {
+      paste0(
+        "(",
+        format(mailles$lambx[i], scientific = FALSE, trim = TRUE),
+        ", ",
+        format(mailles$lamby[i], scientific = FALSE, trim = TRUE),
+        ")"
+      )
+    },
+    character(1)
+  )
+
+  valeurs_sql <- paste(
+    valeurs_sql,
+    collapse = ",\n"
+  )
+
+  # --------------------------------------------------
+  # 5. Construction de la requête SQL
+  # --------------------------------------------------
+
+  table_sql <- as.character(
+    DBI::dbQuoteIdentifier(
+      con,
+      DBI::Id(
+        schema = schema,
+        table = table
+      )
+    )
+  )
+
+col_lambx <- "lambx"
+col_lamby <- "lamby"
+col_date <- "date"
+col_variable <- variable
+
+  mois_sql <- paste(
+    mois,
+    collapse = ", "
+  )
+
+ 
+# --------------------------------------------------
+# 5. Construction de la requête SQL
+# --------------------------------------------------
+
+sql <- glue::glue_sql(
+
+"
+WITH mailles AS (
+
+    SELECT *
+    FROM (VALUES {DBI::SQL(valeurs_sql)})
+    AS v(lambx, lamby)
+
+),
+
+donnees AS (
+
+    SELECT
+        d.{`col_lambx`} AS lambx,
+        d.{`col_lamby`} AS lamby,
+        d.{`col_date`} AS date,
+        d.{`col_variable`} AS valeur,
+
+        CASE
+            WHEN EXTRACT(MONTH FROM d.{`col_date`}) >= {mois_debut}
+            THEN EXTRACT(YEAR FROM d.{`col_date`})::integer + 1
+            ELSE EXTRACT(YEAR FROM d.{`col_date`})::integer
+        END AS hydro_year
+
+    FROM {DBI::SQL(table_sql)} d
+
+    INNER JOIN mailles m
+        ON d.{`col_lambx`} = m.lambx
+        AND d.{`col_lamby`} = m.lamby
+
+    WHERE d.{`col_date`} >= {date_min}
+        AND d.{`col_date`} < {date_max}
+        AND EXTRACT(MONTH FROM d.{`col_date`}) IN ({DBI::SQL(mois_sql)})
+
+),
+
+cumuls_annuels AS (
+
+    SELECT
+        lambx,
+        lamby,
+        hydro_year,
+        SUM(valeur) AS cumul
+
+    FROM donnees
+
+    GROUP BY
+        lambx,
+        lamby,
+        hydro_year
+
+),
+
+normales AS (
+
+    SELECT
+        lambx,
+        lamby,
+        AVG(cumul) AS normale
+
+    FROM cumuls_annuels
+
+    WHERE hydro_year BETWEEN
+        {reference_period[1]} AND {reference_period[2]}
+
+    GROUP BY
+        lambx,
+        lamby
+
+),
+
+observes AS (
+
+    SELECT
+        lambx,
+        lamby,
+        SUM(valeur) AS cumul
+
+    FROM donnees
+
+    WHERE date >= {date_debut_hydro_year}
+        AND date < {date_fin_hydro_year}
+
+    GROUP BY
+        lambx,
+        lamby
+
+)
+
+SELECT
+    m.lambx,
+    m.lamby,
+    o.cumul,
+    n.normale,
+
+    CASE
+        WHEN o.cumul IS NULL
+            OR n.normale IS NULL
+            OR n.normale <= 0
+        THEN NULL
+        ELSE 100.0 * o.cumul / n.normale
+    END AS ratio
+
+FROM mailles m
+
+LEFT JOIN observes o
+    ON m.lambx = o.lambx
+    AND m.lamby = o.lamby
+
+LEFT JOIN normales n
+    ON m.lambx = n.lambx
+    AND m.lamby = n.lamby
+
+ORDER BY
+    m.lambx,
+    m.lamby
+
+",
+
+.con = con
+)
+
+  
+  
+  # --------------------------------------------------
+  # 6. Exécution dans PostgreSQL
+  # --------------------------------------------------
+
+result <- DBI::dbGetQuery(con, sql)
+
+  return(result)
+
+}
+
+ 
+```
+
+
+
+
+fusen::inflate(flat_file = "dev/05_sim2_territory_access.Rmd", vignette_name = NA)
+

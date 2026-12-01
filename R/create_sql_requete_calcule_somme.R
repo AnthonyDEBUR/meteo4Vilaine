@@ -53,10 +53,16 @@ create_sql_requete_calcule_somme <- function(con) {
       FROM 
           meteo.stations_meteo_france_quotidienne s
       JOIN 
-          meteo.donnees_journalieres d ON s.id = d.id_station
+          (
+              SELECT DISTINCT ON (id_station, date)
+                  *
+              FROM meteo.donnees_journalieres
+              WHERE \"RR\" IS NOT NULL
+              ORDER BY id_station, date, ctid DESC
+          ) d
+          ON s.id = d.id_station
       WHERE 
-          d.\"RR\" IS NOT NULL
-          AND d.date BETWEEN date_debut AND date_fin
+          d.date BETWEEN date_debut AND date_fin
       GROUP BY 
           s.id, s.alt, s.geometry
       HAVING 

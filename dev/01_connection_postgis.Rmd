@@ -1,0 +1,298 @@
+---
+title: "PostGIS Connections"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r development, include=FALSE}
+library(testthat)
+```
+
+```{r development-load}
+pkgload::load_all(export_all = FALSE)
+```
+
+
+# Connexion à PostgreSQL / PostGIS
+
+Ce document génère les fonctions permettant de :
+
+- lire un fichier de configuration YAML ;
+- ouvrir une connexion PostgreSQL/PostGIS ;
+- fermer proprement la connexion ;
+- tester la validité de la connexion.
+
+# Packages nécessaires
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+# read_db_config
+
+## Description
+
+Lecture d'un fichier YAML contenant les paramètres de connexion.
+
+
+
+```{r function-read_db_config}
+
+#' Read PostgreSQL configuration file
+#'
+#' Read a YAML configuration file containing PostgreSQL connection
+#' parameters.
+#'
+#' @param path Path to YAML configuration file.
+#'
+#' @return A named list.
+#'
+#' @examples
+#' tmp <- tempfile(fileext = ".yml")
+#' writeLines(
+#' c(
+#'   "host: localhost",
+#'   "port: 5432",
+#'   "dbname: postgres",
+#'   "user: postgres",
+#'   "password: secret"
+#' ),
+#' tmp
+#' )
+#'
+#' cfg <- read_db_config(tmp)
+#'
+#' @export
+read_db_config <- function(path) {
+
+  if (!file.exists(path)) {
+    stop("Configuration file does not exist: ", path)
+  }
+
+  yaml::read_yaml(path)
+
+}
+
+```
+
+## Test
+
+```{r tests-read_db_config}
+
+test_that("read_db_config returns a list", {
+
+  tmp <- tempfile(fileext = ".yml")
+
+  writeLines(
+    c(
+      "host: localhost",
+      "port: 5432"
+    ),
+    tmp
+  )
+
+  cfg <- read_db_config(tmp)
+
+  expect_true(is.list(cfg))
+
+})
+
+```
+
+# connect_postgis
+
+## Description
+
+Création d'une connexion PostgreSQL/PostGIS.
+
+
+
+```{r function-connect_postgis}
+
+#' Connect to PostgreSQL / PostGIS
+#'
+#' Open a DBI connection to a PostgreSQL or PostGIS database.
+#'
+#' @param config List of connection parameters.
+#'
+#' @return A DBI connection object.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' cfg <- read_db_config("config.yml")
+#'
+#' con <- connect_postgis(cfg)
+#'
+#' }
+#'
+#' @export
+connect_postgis <- function(config) {
+
+  required_fields <- c(
+    "host",
+    "port",
+    "dbname",
+    "user",
+    "password"
+  )
+
+  missing_fields <- setdiff(
+    required_fields,
+    names(config)
+  )
+
+  if (length(missing_fields) > 0) {
+
+    stop(
+      "Missing configuration fields: ",
+      paste(missing_fields, collapse = ", ")
+    )
+
+  }
+
+  DBI::dbConnect(
+    drv = RPostgres::Postgres(),
+    host = config$host,
+    port = config$port,
+    dbname = config$dbname,
+    user = config$user,
+    password = config$password
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-connect_postgis}
+
+test_that("connect_postgis exists", {
+
+  expect_true(is.function(connect_postgis))
+
+})
+
+```
+
+# disconnect_postgis
+
+## Description
+
+Fermeture sécurisée d'une connexion.
+
+
+
+```{r function-disconnect_postgis}
+
+#' Disconnect PostgreSQL connection
+#'
+#' Safely disconnect a PostgreSQL database connection.
+#'
+#' @param con A DBI connection.
+#'
+#' @return Invisible TRUE.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' disconnect_postgis(con)
+#'
+#' }
+#'
+#' @export
+disconnect_postgis <- function(con) {
+
+  if (DBI::dbIsValid(con)) {
+
+    DBI::dbDisconnect(con)
+
+  }
+
+  invisible(TRUE)
+
+}
+
+```
+
+## Test
+
+```{r tests-disconnect_postgis}
+
+test_that("disconnect_postgis exists", {
+
+  expect_true(
+    is.function(disconnect_postgis)
+  )
+
+})
+
+```
+
+# db_connection_is_valid
+
+
+
+```{r function-db_connection_is_valid}
+
+#' Check if a connection is valid
+#'
+#' @param con A DBI connection.
+#'
+#' @return Logical.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' db_connection_is_valid(con)
+#'
+#' }
+#'
+#' @export
+db_connection_is_valid <- function(con) {
+
+  DBI::dbIsValid(con)
+
+}
+
+```
+
+## Test
+
+```{r tests-db_connection_is_valid}
+
+test_that("db_connection_is_valid exists", {
+
+  expect_true(
+    is.function(db_connection_is_valid)
+  )
+
+})
+
+```
+
+# Exemple complet
+
+```{r example-full}
+
+cfg <- read_db_config(
+  "inst/config/postgis.yml"
+)
+
+con <- connect_postgis(cfg)
+
+db_connection_is_valid(con)
+
+disconnect_postgis(con)
+
+```
+
+
+
+fusen::inflate(flat_file = "dev/01_connection_postgis.Rmd", vignette_name = NA)
+

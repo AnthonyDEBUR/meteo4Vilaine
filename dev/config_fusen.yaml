@@ -1,3 +1,168 @@
+01_connection_postgis.Rmd:
+  path: dev/01_connection_postgis.Rmd
+  state: active
+  R:
+  - R/read_db_config.R
+  - R/db_connection_is_valid.R
+  tests: tests/testthat/test-test.R
+  vignettes: []
+  inflate:
+    flat_file: dev/01_connection_postgis.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+02_postgis_read_write.Rmd:
+  path: dev/02_postgis_read_write.Rmd
+  state: active
+  R:
+  - R/db_schema_exists.R
+  - R/db_table_exists.R
+  - R/list_schemas.R
+  - R/list_tables.R
+  - R/read_table.R
+  - R/query_table.R
+  - R/execute_sql.R
+  - R/get_table_metadata.R
+  - R/get_variable_description.R
+  tests: tests/testthat/test-test.R
+  vignettes: []
+  inflate:
+    flat_file: dev/02_postgis_read_write.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+03_postgis_spatial_tools.Rmd:
+  path: dev/03_postgis_spatial_tools.Rmd
+  state: active
+  R:
+  - R/read_sf.R
+  - R/query_sf.R
+  - R/write_sf.R
+  - R/nearest_feature_postgis.R
+  - R/get_table_extent.R
+  - R/create_spatial_index.R
+  - R/analyze_table.R
+  tests: tests/testthat/test-test.R
+  vignettes: []
+  inflate:
+    flat_file: dev/03_postgis_spatial_tools.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+04_sim2_access.Rmd:
+  path: dev/04_sim2_access.Rmd
+  state: active
+  R:
+  - R/prepare_point.R
+  - R/find_nearest_sim2_cell.R
+  - R/get_sim2_variables.R
+  - R/get_sim2_daily_series.R
+  - R/get_sim2_monthly_series.R
+  - R/get_sim2_annual_series.R
+  - R/aggregate_sim2_by_period.R
+  - R/extract_sim2_on_polygon.R
+  - R/get_sim2_reference_period.R
+  - R/get_sim2_from_point.R
+  tests: tests/testthat/test-test.R
+  vignettes: []
+  inflate:
+    flat_file: dev/04_sim2_access.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+05_sim2_territory_access.Rmd:
+  path: dev/05_sim2_territory_access.Rmd
+  state: active
+  R:
+  - R/get_commune_geometry.R
+  - R/get_masse_eau_geometry.R
+  - R/get_sim2_from_masse_eau.R
+  - R/get_sim2_climatology.R
+  - R/get_sim2_anomaly.R
+  - R/get_sim2_hydrological_statistics.R
+  tests: []
+  vignettes: []
+  inflate:
+    flat_file: dev/05_sim2_territory_access.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+06_sim2_visualization.Rmd:
+  path: dev/06_sim2_visualization.Rmd
+  state: active
+  R:
+  - R/plot_sim2_precipitations.R
+  - R/plot_sim2_temperature.R
+  - R/compute_rolling_precipitation.R
+  - R/plot_rolling_precipitation.R
+  - R/get_sim2_climatology.R
+  - R/plot_sim2_climatology.R
+  - R/plot_sim2_anomaly.R
+  - R/compute_spi.R
+  - R/plot_spi.R
+  - R/plot_sim2_vs_water_quality.R
+  tests: []
+  vignettes: []
+  inflate:
+    flat_file: dev/06_sim2_visualization.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+07_hydroclimatologie_vilaine.Rmd:
+  path: dev/07_hydroclimatologie_vilaine.Rmd
+  state: active
+  R:
+  - R/get_swi_series.R
+  - R/compute_daily_climatology.R
+  - R/compute_swi_climatology.R
+  - R/plot_swi.R
+  - R/get_swi_from_masse_eau.R
+  - R/get_precipitations_cumulees.R
+  - R/compute_hydro_climate_metrics.R
+  - R/join_water_quality_with_sim2.R
+  - R/diagnose_sampling_conditions.R
+  - R/generate_hydroclimatic_comment.R
+  - R/plot_annual_hydroclimatic_context.R
+  - R/compute_hydrological_year_statistics.R
+  - R/plot_precipitation_anomaly_by_hydrological_year.R
+  - R/sim2_points_to_grid.R
+  - R/plot_current_hydrological_year_precipitation_map.R
+  - R/plot_precip_mensuelles.R
+  tests: []
+  vignettes: []
+  inflate:
+    flat_file: dev/07_hydroclimatologie_vilaine.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
 flat_first.Rmd:
   path: dev/flat_first.Rmd
   state: active
@@ -13,6 +178,33 @@ flat_first.Rmd:
   vignettes: []
   inflate:
     flat_file: dev/flat_first.Rmd
+    vignette_name: .na
+    open_vignette: true
+    check: true
+    document: true
+    overwrite: ask
+    clean: ask
+    codecov: false
+flat_plot_current_hydrological_year_map.Rmd:
+  path: dev/flat_plot_current_hydrological_year_map.Rmd
+  state: active
+  R:
+  - R/sim2_cours_eau_cache.R
+  - R/sim2_jours_par_mois.R
+  - R/sim2_map_config.R
+  - R/sim2_noms_periodes.R
+  - R/sim2_prepare_map_data.R
+  - R/sim2_preparer_cours_eau.R
+  - R/sim2_sql_values.R
+  - R/sim2_validate_map_inputs.R
+  - R/get_sim2_hydrological_statistics.R
+  - R/get_sim2_stats_par_panneau.R
+  - R/plot_sim2_multipanel_map.R
+  - R/plot_sim2_normale_anomaly_map.R
+  tests: tests/testthat/test-get_sim2_stats_par_panneau.R
+  vignettes: []
+  inflate:
+    flat_file: dev/flat_plot_current_hydrological_year_map.Rmd
     vignette_name: .na
     open_vignette: true
     check: true

@@ -1,0 +1,546 @@
+---
+title: "PostGIS Read and Write"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+# Lecture et écriture dans PostgreSQL/PostGIS
+
+Ce document génère des fonctions génériques permettant :
+
+- vérifier l'existence d'un schéma ;
+- vérifier l'existence d'une table ;
+- lister les schémas ;
+- lister les tables ;
+- lire une table ;
+- écrire une table ;
+- ajouter des données dans une table existante ;
+- exécuter une requête SQL de lecture ;
+- exécuter une requête SQL d'action.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+# db_schema_exists
+
+
+
+```{r function-db_schema_exists}
+
+#' Check if a schema exists
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#'
+#' @return Logical.
+#'
+#' @examples
+#' \dontrun{
+#' db_schema_exists(con, "public")
+#' }
+#'
+#' @export
+db_schema_exists <- function(con, schema) {
+
+  sql <- "
+    SELECT EXISTS(
+      SELECT 1
+      FROM information_schema.schemata
+      WHERE schema_name = $1
+    )
+  "
+
+  DBI::dbGetQuery(
+    con,
+    sql,
+    params = list(schema)
+  )[[1]]
+
+}
+
+```
+
+## Test
+
+```{r tests-db_schema_exists}
+
+test_that("db_schema_exists exists", {
+
+  expect_true(
+    is.function(db_schema_exists)
+  )
+
+})
+
+```
+
+# db_table_exists
+
+
+
+```{r function-db_table_exists}
+
+#' Check if a table exists
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return Logical.
+#'
+#' @examples
+#' \dontrun{
+#' db_table_exists(
+#'   con,
+#'   "public",
+#'   "my_table"
+#' )
+#' }
+#'
+#' @export
+db_table_exists <- function(
+  con,
+  schema,
+  table
+) {
+
+  sql <- "
+    SELECT EXISTS(
+      SELECT 1
+      FROM information_schema.tables
+      WHERE table_schema = $1
+      AND table_name = $2
+    )
+  "
+
+  DBI::dbGetQuery(
+    con,
+    sql,
+    params = list(schema, table)
+  )[[1]]
+
+}
+
+```
+
+## Test
+
+```{r tests-db_table_exists}
+
+test_that("db_table_exists exists", {
+
+  expect_true(
+    is.function(db_table_exists)
+  )
+
+})
+
+```
+
+# list_schemas
+
+
+
+```{r function-list_schemas}
+
+#' List database schemas
+#'
+#' @param con DBI connection.
+#'
+#' @return Character vector.
+#'
+#' @examples
+#' \dontrun{
+#' list_schemas(con)
+#' }
+#'
+#' @export
+list_schemas <- function(con) {
+
+  sql <- "
+    SELECT schema_name
+    FROM information_schema.schemata
+    ORDER BY schema_name
+  "
+
+  DBI::dbGetQuery(
+    con,
+    sql
+  )$schema_name
+
+}
+
+```
+
+## Test
+
+```{r tests-list_schemas}
+
+test_that("list_schemas exists", {
+
+  expect_true(
+    is.function(list_schemas)
+  )
+
+})
+
+```
+
+# list_tables
+
+
+
+```{r function-list_tables}
+
+#' List tables in a schema
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#'
+#' @return Character vector.
+#'
+#' @examples
+#' \dontrun{
+#' list_tables(
+#'   con,
+#'   "public"
+#' )
+#' }
+#'
+#' @export
+list_tables <- function(
+  con,
+  schema
+) {
+
+  sql <- "
+    SELECT table_name
+    FROM information_schema.tables
+    WHERE table_schema = $1
+    ORDER BY table_name
+  "
+
+  DBI::dbGetQuery(
+    con,
+    sql,
+    params = list(schema)
+  )$table_name
+
+}
+
+```
+
+## Test
+
+```{r tests-list_tables}
+
+test_that("list_tables exists", {
+
+  expect_true(
+    is.function(list_tables)
+  )
+
+})
+
+```
+
+# read_table
+
+
+
+```{r function-read_table}
+
+#' Read a PostgreSQL table
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return Data frame.
+#'
+#' @examples
+#' \dontrun{
+#' data <- read_table(
+#'   con,
+#'   "meteo",
+#'   "sim2_quotidien"
+#' )
+#' }
+#'
+#' @export
+read_table <- function(
+  con,
+  schema,
+  table
+) {
+
+  DBI::dbReadTable(
+    con,
+    DBI::Id(
+      schema = schema,
+      table = table
+    )
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-read_table}
+
+test_that("read_table exists", {
+
+  expect_true(
+    is.function(read_table)
+  )
+
+})
+
+```
+
+
+
+# query_table
+
+
+
+```{r function-query_table}
+
+#' Execute a SQL select query
+#'
+#' @param con DBI connection.
+#' @param sql SQL query.
+#'
+#' @return Data frame.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' query_table(
+#'   con,
+#'   "SELECT * FROM public.my_table"
+#' )
+#'
+#' }
+#'
+#' @export
+query_table <- function(
+  con,
+  sql
+) {
+
+  DBI::dbGetQuery(
+    con,
+    sql
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-query_table}
+
+test_that("query_table exists", {
+
+  expect_true(
+    is.function(query_table)
+  )
+
+})
+
+```
+
+# execute_sql
+
+
+
+```{r function-execute_sql}
+
+#' Execute SQL statement
+#'
+#' @param con DBI connection.
+#' @param sql SQL statement.
+#'
+#' @return Number of affected rows.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' execute_sql(
+#'   con,
+#'   "VACUUM ANALYZE public.my_table"
+#' )
+#'
+#' }
+#'
+#' @export
+execute_sql <- function(
+  con,
+  sql
+) {
+
+  DBI::dbExecute(
+    con,
+    sql
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-execute_sql}
+
+test_that("execute_sql exists", {
+
+  expect_true(
+    is.function(execute_sql)
+  )
+
+})
+
+```
+
+# Exemple complet
+
+```{r example-complete}
+
+schemas <- list_schemas(con)
+
+tables <- list_tables(
+  con,
+  "meteo"
+)
+
+exists <- db_table_exists(
+  con,
+  "meteo",
+  "sim2_quotidien"
+)
+
+data <- read_table(
+  con,
+  "meteo",
+  "sim2_quotidien"
+)
+
+res <- query_table(
+  con,
+  "SELECT COUNT(*) FROM meteo.sim2_quotidien"
+)
+
+```
+
+# get_table_metadata
+
+```{r function-get_table_metadata}
+#' Get PostgreSQL table metadata
+#'
+#' Returns column names, types and comments associated with a table.
+#'
+#' @param con PostgreSQL connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return data.frame
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' get_table_metadata(
+#'   con,
+#'   schema = "meteo",
+#'   table = "sim2_quotidien"
+#' )
+#' }
+get_table_metadata <- function(
+    con,
+    schema,
+    table
+) {
+
+  sql <- glue::glue_sql(
+"
+SELECT
+    cols.column_name,
+    cols.data_type,
+    pgd.description AS comment
+FROM pg_catalog.pg_statio_all_tables AS st
+INNER JOIN information_schema.columns cols
+    ON cols.table_schema = st.schemaname
+   AND cols.table_name = st.relname
+LEFT JOIN pg_catalog.pg_description pgd
+    ON pgd.objoid = st.relid
+   AND pgd.objsubid = cols.ordinal_position
+WHERE
+    cols.table_schema = {schema}
+    AND cols.table_name = {table}
+ORDER BY cols.ordinal_position
+",
+    schema = schema,
+    table = table,
+    .con = con
+  )
+
+  DBI::dbGetQuery(
+    con,
+    sql
+  )
+
+}
+```
+
+# get_variable_description
+
+```{r function-get_variable_description}
+#' Get variable description
+#'
+#' @param con PostgreSQL connection.
+#' @param table Table name.
+#' @param variable Variable name.
+#' @param schema Schema name.
+#'
+#' @return character
+#' @export
+get_variable_description <- function(
+    con,
+    variable,
+    table,
+    schema = "meteo"
+) {
+
+  meta <- get_table_metadata(
+    con,
+    schema,
+    table
+  )
+
+  res <- meta[
+    meta$column_name == variable,
+  ]
+
+  if(nrow(res) == 0) {
+    return(NA_character_)
+  }
+
+  res$comment[1]
+
+}
+```
+
+
+
+
+fusen::inflate(flat_file = "dev/02_postgis_read_write.Rmd", vignette_name = NA)
+
+

@@ -10,20 +10,26 @@ License: MIT + file LICENSE
 Imports: 
     DBI,
     dplyr,
+    ggplot2,
     glue,
     gstat,
+    lubridate,
+    purrr,
+    rlang,
+    RPostgres,
     sf,
     stats,
-    terra
+    terra,
+    tibble,
+    yaml,
+    zoo
 Suggests: 
     knitr,
     rmarkdown,
-    RPostgres,
-    testthat,
-    yaml
+    testthat
 VignetteBuilder: 
     knitr
-Config/fusen/version: 0.7.1
+Config/fusen/version: 0.7.2
+Config/roxygen2/version: 8.1.1
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2

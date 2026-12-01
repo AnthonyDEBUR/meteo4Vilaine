@@ -1,0 +1,570 @@
+---
+title: "PostGIS Spatial Tools"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+# Outils spatiaux PostGIS
+
+Ce document génère des fonctions génériques permettant :
+
+- lire une couche PostGIS ;
+- écrire une couche PostGIS ;
+- exécuter une requête SQL spatiale ;
+- rechercher l'objet le plus proche ;
+- calculer l'emprise spatiale d'une couche ;
+- créer un index spatial ;
+- mettre à jour les statistiques PostgreSQL.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+# read_sf
+
+
+
+```{r function-read_sf}
+
+#' Read a PostGIS layer
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return An sf object.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' me <- read_sf(
+#'   con,
+#'   "r300_territoire_sage",
+#'   "masses_eau"
+#' )
+#'
+#' }
+#'
+#' @export
+read_sf <- function(
+  con,
+  schema,
+  table
+) {
+
+  sf::st_read(
+    con,
+    query = paste0(
+      "SELECT * FROM ",
+      schema,
+      ".",
+      table
+    ),
+    quiet = TRUE
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-read_sf}
+
+test_that("read_sf exists", {
+
+  expect_true(
+    is.function(read_sf)
+  )
+
+})
+
+```
+
+# query_sf
+
+
+
+```{r function-query_sf}
+
+#' Execute a spatial SQL query
+#'
+#' @param con DBI connection.
+#' @param sql SQL query returning geometries.
+#'
+#' @return An sf object.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' me <- query_sf(
+#'   con,
+#'   "
+#'   SELECT *
+#'   FROM r300_territoire_sage.masses_eau
+#'   "
+#' )
+#'
+#' }
+#'
+#' @export
+query_sf <- function(
+  con,
+  sql
+) {
+
+  sf::st_read(
+    con,
+    query = sql,
+    quiet = TRUE
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-query_sf}
+
+test_that("query_sf exists", {
+
+  expect_true(
+    is.function(query_sf)
+  )
+
+})
+
+```
+
+# write_sf
+
+
+
+```{r function-write_sf}
+
+#' Write an sf object in PostGIS
+#'
+#' @param con DBI connection.
+#' @param data sf object.
+#' @param schema Schema name.
+#' @param table Table name.
+#' @param overwrite Logical.
+#'
+#' @return Invisible TRUE.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' write_sf(
+#'   con,
+#'   data = me,
+#'   schema = "test",
+#'   table = "masses_eau"
+#' )
+#'
+#' }
+#'
+#' @export
+write_sf <- function(
+  con,
+  data,
+  schema,
+  table,
+  overwrite = FALSE
+) {
+
+  sf::st_write(
+    obj = data,
+    dsn = con,
+    layer = DBI::Id(
+      schema = schema,
+      table = table
+    ),
+    append = !overwrite,
+    delete_layer = overwrite,
+    quiet = TRUE
+  )
+
+  invisible(TRUE)
+
+}
+
+```
+
+## Test
+
+```{r tests-write_sf}
+
+test_that("write_sf exists", {
+
+  expect_true(
+    is.function(write_sf)
+  )
+
+})
+
+```
+
+# nearest_feature_postgis
+
+
+
+```{r function-nearest_feature_postgis}
+
+#' Find nearest spatial feature
+#'
+#' @param con DBI connection.
+#' @param x Coordinate x.
+#' @param y Coordinate y.
+#' @param schema Schema.
+#' @param table Table.
+#' @param geom_column Geometry column.
+#' @param epsg EPSG code.
+#'
+#' @return Data frame.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' feature <- nearest_feature_postgis(
+#'   con,
+#'   x = 275000,
+#'   y = 6790000,
+#'   schema = "meteo",
+#'   table = "sim2_grille"
+#' )
+#'
+#' }
+#'
+#' @export
+nearest_feature_postgis <- function(
+  con,
+  x,
+  y,
+  schema,
+  table,
+  geom_column = "geom",
+  epsg = 2154
+) {
+
+  sql <- paste0(
+"
+SELECT *
+FROM ", schema, ".", table, "
+ORDER BY ",
+geom_column,
+" <-> ST_SetSRID(
+      ST_MakePoint(",
+x,
+",",
+y,
+"),
+",
+epsg,
+")
+LIMIT 1
+"
+  )
+
+  DBI::dbGetQuery(
+    con,
+    sql
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-nearest_feature_postgis}
+
+test_that("nearest_feature_postgis exists", {
+
+  expect_true(
+    is.function(
+      nearest_feature_postgis
+    )
+  )
+
+})
+
+```
+
+# get_table_extent
+
+
+
+```{r function-get_table_extent}
+
+#' Get spatial extent
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#' @param geom_column Geometry column.
+#'
+#' @return sf polygon.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' extent <- get_table_extent(
+#'   con,
+#'   "r300_hydro",
+#'   "cours_eau"
+#' )
+#'
+#' }
+#'
+#' @export
+get_table_extent <- function(
+  con,
+  schema,
+  table,
+  geom_column = "geom"
+) {
+
+  sql <- paste0(
+"
+SELECT
+ST_Envelope(
+ST_Extent(",
+geom_column,
+")
+)::geometry AS geom
+FROM ",
+schema,
+".",
+table
+)
+
+  sf::st_read(
+    con,
+    query = sql,
+    quiet = TRUE
+  )
+
+}
+
+```
+
+## Test
+
+```{r tests-get_table_extent}
+
+test_that("get_table_extent exists", {
+
+  expect_true(
+    is.function(get_table_extent)
+  )
+
+})
+
+```
+
+# create_spatial_index
+
+
+
+```{r function-create_spatial_index}
+
+#' Create a GiST spatial index
+#'
+#' @param con DBI connection.
+#' @param schema Schema.
+#' @param table Table.
+#' @param geom_column Geometry column.
+#'
+#' @return Invisible TRUE.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' create_spatial_index(
+#'   con,
+#'   "meteo",
+#'   "sim2_grille"
+#' )
+#'
+#' }
+#'
+#' @export
+create_spatial_index <- function(
+  con,
+  schema,
+  table,
+  geom_column = "geom"
+) {
+
+  index_name <- paste0(
+    table,
+    "_",
+    geom_column,
+    "_gist_idx"
+  )
+
+  sql <- paste0(
+"
+CREATE INDEX IF NOT EXISTS ",
+index_name,
+"
+ON ",
+schema,
+".",
+table,
+"
+USING GIST(",
+geom_column,
+")
+"
+  )
+
+  DBI::dbExecute(
+    con,
+    sql
+  )
+
+  invisible(TRUE)
+
+}
+
+```
+
+## Test
+
+```{r tests-create_spatial_index}
+
+test_that("create_spatial_index exists", {
+
+  expect_true(
+    is.function(create_spatial_index)
+  )
+
+})
+
+```
+
+# analyze_table
+
+
+
+```{r function-analyze_table}
+
+#' Analyze PostgreSQL table
+#'
+#' Update planner statistics.
+#'
+#' @param con DBI connection.
+#' @param schema Schema name.
+#' @param table Table name.
+#'
+#' @return Invisible TRUE.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' analyze_table(
+#'   con,
+#'   "meteo",
+#'   "sim2_grille"
+#' )
+#'
+#' }
+#'
+#' @export
+analyze_table <- function(
+  con,
+  schema,
+  table
+) {
+
+  sql <- paste0(
+    "ANALYZE ",
+    schema,
+    ".",
+    table
+  )
+
+  DBI::dbExecute(
+    con,
+    sql
+  )
+
+  invisible(TRUE)
+
+}
+
+```
+
+## Test
+
+```{r tests-analyze_table}
+
+test_that("analyze_table exists", {
+
+  expect_true(
+    is.function(analyze_table)
+  )
+
+})
+
+```
+
+# Exemple complet
+
+```{r example-complete}
+
+masses_eau <- read_sf(
+  con,
+  "r300_territoire_sage",
+  "masses_eau"
+)
+
+extent <- get_table_extent(
+  con,
+  "r300_territoire_sage",
+  "masses_eau"
+)
+
+create_spatial_index(
+  con,
+  "r300_territoire_sage",
+  "masses_eau"
+)
+
+analyze_table(
+  con,
+  "r300_territoire_sage",
+  "masses_eau"
+)
+
+nearest <- nearest_feature_postgis(
+  con,
+  x = 275000,
+  y = 6790000,
+  schema = "meteo",
+  table = "sim2_grille"
+)
+
+```
+
+# Notes
+
+Cette collection de fonctions est volontairement générique et peut être utilisée pour :
+
+- les couches SIG du SAGE Vilaine ;
+- les mailles SIM2 ;
+- les stations hydrométriques ;
+- les points de prélèvement ;
+- les réseaux d'assainissement ;
+- toute autre base PostGIS.
+
+
+fusen::inflate(flat_file = "dev/03_postgis_spatial_tools.Rmd", vignette_name = NA)
+

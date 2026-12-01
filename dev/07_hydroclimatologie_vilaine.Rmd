@@ -1,0 +1,2793 @@
+---
+title: "Hydroclimatologie Vilaine"
+output: html_document
+editor_options:
+  chunk_output_type: console
+---
+
+```{r development, include=FALSE}
+library(testthat)
+```
+
+```{r development-load}
+pkgload::load_all(export_all = FALSE)
+```
+
+# get_swi_series
+
+```{r function-get_swi_series}
+#' Get SWI series from a point
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf point or c(x,y) Lambert93.
+#'
+#' @return data.frame
+#' @export
+get_swi_series <- function(
+  con,
+  point
+) {
+
+  if (inherits(point, "sf") || inherits(point, "sfc")) {
+
+    cell <- find_nearest_sim2_cell(
+      con,
+      point
+    )
+
+  } else {
+
+    pt <- prepare_point(
+      point[1],
+      point[2]
+    )
+
+    cell <- find_nearest_sim2_cell(
+      con,
+      pt
+    )
+
+  }
+
+  data <- get_sim2_daily_series(
+    con,
+    lambx = cell$lambx,
+    lamby = cell$lamby
+  )
+
+  data$DATE <- as.Date(data$date)
+  data$SWI  <- data$swi_q
+
+  if(max(data$SWI, na.rm = TRUE) > 1.5) {
+    data$SWI <- data$SWI / 100
+  }
+
+  data[
+    ,
+    c("DATE","SWI")
+  ]
+
+}
+```
+
+# compute_daily_climatology
+
+```{r function-compute_daily_climatology}
+
+#' Compute daily climatology for a SIM2 point
+#'
+#' Compute daily moving quantiles for a SIM2 variable on the
+#' nearest SIM2 grid cell associated with a point.
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf/sfc POINT or c(x,y) Lambert93 coordinates.
+#' @param variable SIM2 variable name.
+#' @param annees_ref Reference period.
+#' @param fenetre Demi-largeur de la fenêtre climatologique (jours).
+#' @param probs Quantiles to compute.
+#'
+#' @return data.frame
+#' @export
+compute_daily_climatology <- function(
+    con,
+    point,
+    variable,
+    annees_ref = c(1991, 2020),
+    fenetre = 7,
+    probs = c(
+      0,
+      0.1,
+      0.2,
+      0.5,
+      0.8,
+      0.9,
+      1
+    )
+) {
+
+  if (!inherits(point, "sf") &&
+      !inherits(point, "sfc")) {
+
+    point <- prepare_point(
+      point[1],
+      point[2]
+    )
+
+  }
+
+  cell <- find_nearest_sim2_cell(
+    con,
+    point,
+    schema = "meteo",
+    table = "sim2_grille"
+  )
+
+  data <- get_sim2_daily_series(
+    con,
+    lambx = cell$lambx,
+    lamby = cell$lamby
+  )
+
+  if (!variable %in% names(data)) {
+
+    stop(
+      paste0(
+        "Variable ",
+        variable,
+        " not found in SIM2 data."
+      )
+    )
+
+  }
+
+  data <- data |>
+    dplyr::transmute(
+      DATE = as.Date(date),
+      VALUE = .data[[variable]]
+    ) |>
+    dplyr::filter(
+      !is.na(VALUE)
+    )
+
+  df_ref <- data |>
+    dplyr::filter(
+      lubridate::year(DATE) >= annees_ref[1],
+      lubridate::year(DATE) <= annees_ref[2]
+    ) |>
+    dplyr::mutate(
+      pseudo_date = as.Date(
+        paste0(
+          "2000-",
+          format(DATE, "%m-%d")
+        )
+      )
+    )
+
+  if (nrow(df_ref) == 0) {
+
+    stop(
+      paste0(
+        "No data available between ",
+        annees_ref[1],
+        " and ",
+        annees_ref[2]
+      )
+    )
+
+  }
+
+  jours_annee <- seq(
+    as.Date("2000-01-01"),
+    as.Date("2000-12-31"),
+    by = "day"
+  )
+
+  noms_q <- paste0(
+    "q",
+    probs * 100
+  )
+
+  purrr::map_dfr(
+    jours_annee,
+    function(j) {
+
+      delta <- as.integer(
+        df_ref$pseudo_date - j
+      )
+
+      delta <- (
+        (delta + 183) %% 366
+      ) - 183
+
+      valeurs <- df_ref$VALUE[
+        abs(delta) <= fenetre
+      ]
+
+      if (
+        length(valeurs) == 0 ||
+        all(is.na(valeurs))
+      ) {
+
+        q <- rep(
+          NA_real_,
+          length(probs)
+        )
+
+      } else {
+
+        q <- stats::quantile(
+          valeurs,
+          probs = probs,
+          na.rm = TRUE,
+          type = 7,
+          names = FALSE
+        )
+
+      }
+
+      tibble::as_tibble(
+        setNames(
+          as.list(q),
+          noms_q
+        )
+      ) |>
+        dplyr::mutate(
+          pseudo_date = j,
+          .before = 1
+        )
+
+    }
+  )
+
+}
+
+```
+
+# compute_swi_climatology
+
+```{r function-compute_swi_climatology}
+
+#' Compute SWI climatology
+#'
+#' Computes climatological SWI quantiles for a SIM2 grid cell
+#' corresponding to a geographic point.
+#'
+#' The function extracts the daily SWI series (`swi_q`) from the nearest
+#' SIM2 cell and computes moving quantiles for each day of the year
+#' over a reference period.
+#'
+#' Quantiles are calculated using all observations included within a
+#' climatological moving window centred on each calendar day.
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf POINT object or c(x,y) Lambert93 coordinates.
+#' @param annees_ref Two-element vector defining the climatological
+#' reference period. Default is 1991-2020.
+#' @param fenetre Demi-largeur de la fenêtre climatologique (en jours).
+#' Pour chaque jour de l'année, les quantiles sont calculés à partir de
+#' toutes les observations comprises entre jour-fenetre et jour+fenetre
+#' sur l'ensemble de la période de référence.
+#'
+#' Avec `fenetre = 7`, les quantiles du 15 mars sont par exemple calculés
+#' à partir de toutes les valeurs observées entre le 8 mars et le 22 mars
+#' sur la période de référence.
+#'
+#' @return A data frame with one row per day of year and the following
+#' columns:
+#'
+#' \describe{
+#'   \item{pseudo_date}{
+#'   Date de référence dans une année fictive (année 2000) permettant
+#'   d'aligner les différents jours de l'année.
+#'   }
+#'
+#'   \item{q0}{
+#'   Valeur minimale observée (record sec).
+#'   }
+#'
+#'   \item{q10}{
+#'   Premier décile climatologique.
+#'   }
+#'
+#'   \item{q20}{
+#'   Second décile climatologique.
+#'   }
+#'
+#'   \item{q50}{
+#'   Médiane climatologique.
+#'   }
+#'
+#'   \item{q80}{
+#'   Huitième décile climatologique.
+#'   }
+#'
+#'   \item{q90}{
+#'   Neuvième décile climatologique.
+#'   }
+#'
+#'   \item{q100}{
+#'   Valeur maximale observée (record humide).
+#'   }
+#' }
+#'
+#' These outputs are intended for use with `plot_swi()` to create
+#' soil wetness graphics.
+#'
+#' @export
+compute_swi_climatology <- function(
+    con,
+    point,
+    annees_ref = c(1991, 2020),
+    fenetre = 7
+) {
+
+  compute_daily_climatology(
+    con = con,
+    point = point,
+    variable = "swi_q",
+    annees_ref = annees_ref,
+    fenetre = fenetre
+  )
+
+}
+
+```
+
+
+# plot_swi
+
+```{r function-plot_swi}
+#' Plot soil wetness index climatology
+#'
+#' Génère un graphique d'humidité des sols comparant les données d'une ou 
+#' plusieurs années aux normales
+#' à partir des données SIM2 stockées dans PostgreSQL/PostGIS.
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf/sfc POINT ou vecteur c(x,y) Lambert93.
+#' @param lon Longitude WGS84.
+#' @param lat Latitude WGS84.
+#' @param annees_surlignees Années à afficher.
+#' @param titre_point Titre personnalisé.
+#'
+#' @return ggplot object.
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' plot_swi(
+#'   con,
+#'   point = c(331000, 6749000),
+#'   titre_point = "Redon"
+#' )
+#' }
+plot_swi <- function(
+    con,
+    point = NULL,
+    lon = NULL,
+    lat = NULL,
+    annees_surlignees = c(
+      lubridate::year(Sys.Date()) - 1,
+      lubridate::year(Sys.Date())
+    ),
+    titre_point = NULL
+) {
+
+  `%||%` <- function(a, b) {
+    if (is.null(a)) b else a
+  }
+
+  if (is.null(point) &&
+      !is.null(lon) &&
+      !is.null(lat)) {
+
+    point <- sf::st_sfc(
+      sf::st_point(
+        c(lon, lat)
+      ),
+      crs = 4326
+    )
+
+  }
+
+  if (is.null(point)) {
+
+    masses_eau <- read_sf(
+      con,
+      schema = "r300_territoire_sage",
+      table = "masses_eau"
+    )
+
+    point <- sf::st_centroid(
+      sf::st_union(masses_eau)
+    )
+
+  }
+
+  if (!inherits(point, "sf") &&
+      !inherits(point, "sfc")) {
+
+    point <- prepare_point(
+      point[1],
+      point[2]
+    )
+
+  }
+
+  maille <- find_nearest_sim2_cell(
+    con,
+    point,
+    schema = "meteo",
+    table = "sim2_grille"
+  )
+
+  swi <- get_sim2_daily_series(
+    con,
+    lambx = maille$lambx,
+    lamby = maille$lamby
+  )
+
+  swi <- swi |>
+    dplyr::transmute(
+      DATE = as.Date(date),
+      SWI = swi_q
+    ) |>
+    dplyr::filter(!is.na(SWI))
+
+  if (max(swi$SWI, na.rm = TRUE) > 1.5) {
+
+    swi$SWI <- swi$SWI / 100
+
+  }
+
+clim <- compute_swi_climatology(
+  con,
+  point
+)
+
+  df_annees <- swi |>
+    dplyr::filter(
+      lubridate::year(DATE) %in%
+        annees_surlignees
+    ) |>
+    dplyr::mutate(
+      annee = factor(
+        lubridate::year(DATE)
+      ),
+      pseudo_date = as.Date(
+        paste0(
+          "2000-",
+          format(DATE, "%m-%d")
+        )
+      )
+    )
+
+  bandes <- tibble::tribble(
+    ~ymin_col, ~ymax_col, ~label, ~couleur,
+    "q0",   "q10",  "Record sec - décile 1",    "#8c5a2b",
+    "q10",  "q20",  "Décile 1 - décile 2",      "#c99a54",
+    "q20",  "q50",  "Décile 2 - médiane",       "#eadfa8",
+    "q50",  "q80",  "Médiane - décile 8",       "#c8e3a0",
+    "q80",  "q90",  "Décile 8 - décile 9",      "#8fc46a",
+    "q90",  "q100", "Décile 9 - record humide", "#4f8f3e"
+  )
+
+  clim_long <- purrr::pmap_dfr(
+    bandes,
+    function(
+      ymin_col,
+      ymax_col,
+      label,
+      couleur
+    ) {
+
+      clim |>
+        dplyr::transmute(
+          pseudo_date,
+          ymin = .data[[ymin_col]],
+          ymax = .data[[ymax_col]],
+          label = label
+        )
+
+    }
+  )
+
+  clim_long$label <- factor(
+    clim_long$label,
+    levels = bandes$label
+  )
+
+  couleurs_bandes <- setNames(
+    bandes$couleur,
+    bandes$label
+  )
+
+  palette_annees <- c(
+    "#d62728",
+    "#9467bd",
+    "#1f77b4",
+    "#ff7f0e",
+    "#17becf"
+  )
+
+  couleurs_annees <- setNames(
+    palette_annees[
+      seq_along(
+        annees_surlignees
+      )
+    ],
+    annees_surlignees
+  )
+
+  couleurs_lignes <- c(
+    "Médiane 1991-2020" = "black",
+    couleurs_annees
+  )
+
+  coord_wgs84 <- sf::st_transform(
+    point,
+    4326
+  ) |>
+    sf::st_coordinates()
+
+  titre_point <- titre_point %||%
+    paste0(
+      "lon ",
+      round(coord_wgs84[1], 3),
+      ", lat ",
+      round(coord_wgs84[2], 3)
+    )
+
+  ggplot2::ggplot() +
+    ggplot2::geom_ribbon(
+      data = clim_long,
+      ggplot2::aes(
+        x = pseudo_date,
+        ymin = ymin,
+        ymax = ymax,
+        fill = label
+      )
+    ) +
+    ggplot2::geom_line(
+      data = clim,
+      ggplot2::aes(
+        x = pseudo_date,
+        y = q50,
+        color = "Médiane 1991-2020"
+      ),
+      linewidth = 0.4
+    ) +
+    ggplot2::geom_line(
+      data = df_annees,
+      ggplot2::aes(
+        x = pseudo_date,
+        y = SWI,
+        color = annee
+      ),
+      linewidth = 0.8
+    ) +
+    ggplot2::scale_fill_manual(
+      values = couleurs_bandes,
+      name = NULL,
+      guide = ggplot2::guide_legend(
+        reverse = TRUE,
+        order = 1
+      )
+    ) +
+    ggplot2::scale_color_manual(
+      values = couleurs_lignes,
+      name = NULL,
+      guide = ggplot2::guide_legend(
+        order = 2
+      )
+    ) +
+    ggplot2::scale_x_date(
+      date_labels = "%b",
+      date_breaks = "1 month",
+      expand = c(0, 0)
+    ) +
+    ggplot2::labs(
+      title = "Évolution de l'humidité des sols (SWI)",
+      subtitle = paste0(
+        "Bassin de la Vilaine — ",
+        titre_point,
+        " — Données SIM2 (Météo-France)"
+      ),
+      x = NULL,
+      y = "SWI"
+    ) +
+    ggplot2::theme_minimal(
+      base_size = 12
+    ) +
+    ggplot2::theme(
+      panel.ontop = FALSE,
+      legend.position = "right",
+      plot.title = ggplot2::element_text(
+        face = "bold"
+      )
+    )
+
+}
+
+```
+
+# get_swi_from_masse_eau
+
+```{r function-get_swi_from_masse_eau}
+
+#' Extract SWI on water body
+#'
+#' @param con PostgreSQL connection
+#' @param code_me Water body code
+#'
+#' @return data.frame
+#' @export
+get_swi_from_masse_eau <- function(
+    con,
+    code_me
+) {
+
+  get_sim2_from_masse_eau(
+    con = con,
+    code_me = code_me
+  )
+
+}
+
+```
+
+# get_precipitations_cumulees
+
+```{r function-get_precipitations_cumulees}
+
+#' Compute cumulative rainfall
+#'
+#' @param data Data frame
+#' @param jours Rolling period
+#' @param variable Variable
+#'
+#' @return data.frame
+#' @export
+get_precipitations_cumulees <- function(
+    data,
+    jours = 30,
+    variable = "precip"
+) {
+
+  data$cumul <- zoo::rollapply(
+    data[[variable]],
+    width = jours,
+    FUN = sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data
+
+}
+
+```
+
+# compute_hydro_climate_metrics
+
+```{r function-compute_hydro_climate_metrics}
+
+#' Compute hydroclimatic indicators
+#'
+#' Computes a set of hydroclimatic indicators commonly used for the
+#' interpretation of water quality measurements from daily SIM2 data.
+#'
+#' The function enriches a daily SIM2 time series with rolling rainfall
+#' indicators representing antecedent hydrological conditions.
+#'
+#' These indicators are particularly useful for analysing:
+#'
+#' - suspended solids (MES),
+#' - phosphorus transfers,
+#' - pesticide transfers,
+#' - eutrophication processes,
+#' - runoff events,
+#' - sampling conditions during monitoring campaigns.
+#'
+#' @param data Data frame returned by `get_sim2_from_point()`
+#' or another SIM2 extraction function.
+#'
+#' @return The input data frame enriched with additional indicators.
+#'
+#' New columns created:
+#'
+#' \describe{
+#'
+#' \item{precip_3j}{
+#' Cumulative liquid precipitation over the previous 3 days (mm).
+#'
+#' This indicator characterises immediate runoff conditions and is often
+#' correlated with short-term transfers of suspended solids and
+#' particulate phosphorus.
+#' }
+#'
+#' \item{precip_7j}{
+#' Cumulative liquid precipitation over the previous 7 days (mm).
+#'
+#' This indicator characterises wet antecedent conditions and catchment
+#' responsiveness at weekly scale.
+#' }
+#'
+#' \item{precip_30j}{
+#' Cumulative liquid precipitation over the previous 30 days (mm).
+#'
+#' This indicator characterises long-term soil wetness and hydrological
+#' recharge conditions.
+#' }
+#'
+#' }
+#'
+#' The returned data frame therefore contains both the original SIM2
+#' variables (precip, t, etp, swi_q, hu, wg_racine, ecoulement, etc.)
+#' and the newly calculated hydroclimatic indicators.
+#'
+#' @details
+#'
+#' The rolling indicators are calculated using right-aligned windows.
+#'
+#' Example:
+#'
+#' For a date D:
+#'
+#' - precip_3j = sum of rainfall between D-2 and D
+#' - precip_7j = sum of rainfall between D-6 and D
+#' - precip_30j = sum of rainfall between D-29 and D
+#'
+#' @export
+compute_hydro_climate_metrics <- function(
+    data
+) {
+
+  data$precip_3j <- zoo::rollapply(
+    data$precip,
+    3,
+    sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data$precip_7j <- zoo::rollapply(
+    data$precip,
+    7,
+    sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data$precip_30j <- zoo::rollapply(
+    data$precip,
+    30,
+    sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data
+
+}
+
+```
+
+# join_water_quality_with_sim2
+
+```{r function-join_water_quality_with_sim2}
+
+#' Join water quality and hydroclimatic data
+#'
+#' Associates water-quality measurements with hydroclimatic conditions
+#' derived from SIM2.
+#'
+#' The function performs a temporal join between a table containing
+#' water-quality observations and a SIM2 time series.
+#'
+#' It allows each water-quality sample to be enriched with the
+#' hydroclimatic context prevailing at the sampling date.
+#'
+#' Typical applications include:
+#'
+#' - suspended solids (MES),
+#' - phosphorus transfers,
+#' - nitrate dynamics,
+#' - pesticide contamination,
+#' - eutrophication studies,
+#' - interpretation of monitoring results.
+#'
+#' @param qualite Data frame containing water-quality observations.
+#' @param sim2 Data frame containing SIM2 data enriched using
+#' `compute_hydro_climate_metrics()`.
+#' @param date_column Name of the sampling date column in the
+#' water-quality table.
+#'
+#' @return A data frame resulting from the join.
+#'
+#' The returned data frame contains:
+#'
+#' \describe{
+#'
+#' \item{Original water-quality variables}{
+#' MES, phosphorus, nitrates, pesticides or any other monitored
+#' parameter present in `qualite`.
+#' }
+#'
+#' \item{SIM2 meteorological variables}{
+#' Daily meteorological variables at the selected point:
+#' precipitation, temperature, evapotranspiration, soil wetness,
+#' runoff, drainage, etc.
+#' }
+#'
+#' \item{Hydroclimatic indicators}{
+#' Indicators computed by `compute_hydro_climate_metrics()` such as:
+#'
+#' \itemize{
+#' \item precip_3j : rainfall accumulated over the last 3 days (mm)
+#' \item precip_7j : rainfall accumulated over the last 7 days (mm)
+#' \item precip_30j : rainfall accumulated over the last 30 days (mm)
+#' }
+#' }
+#'
+#' }
+#'
+#' @details
+#'
+#' The join is performed on dates.
+#'
+#' Each water-quality observation is associated with the
+#' hydroclimatic indicators corresponding to its sampling date.
+#'
+#' This makes it possible to interpret measured concentrations
+#' within their meteorological context.
+#'
+#' Examples:
+#'
+#' - a high MES concentration associated with a large value of
+#'   `precip_3j` may indicate recent runoff;
+#'
+#' - a phosphorus peak associated with a high value of
+#'   `precip_30j` and elevated soil wetness may indicate transport
+#'   from saturated soils;
+#'
+#' - low nitrate concentrations accompanied by heavy recent rainfall
+#'   may reflect dilution effects.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' qualite_meteo <- join_water_quality_with_sim2(
+#'   qualite,
+#'   metrics,
+#'   date_column = "date"
+#' )
+#'
+#' head(qualite_meteo)
+#'
+#' }
+#'
+#' @export
+join_water_quality_with_sim2 <- function(
+    qualite,
+    sim2,
+    date_column = "date"
+) {
+
+  merge(
+    qualite,
+    sim2,
+    by.x = date_column,
+    by.y = "date",
+    all.x = TRUE
+  )
+
+}
+
+```
+
+# diagnose_sampling_conditions
+
+```{r function-diagnose_sampling_conditions}
+
+#' Diagnose hydroclimatic sampling conditions
+#'
+#' Characterises the hydroclimatic context prevailing at the time of a
+#' water-quality sample using antecedent rainfall and soil moisture
+#' indicators.
+#'
+#' The objective is to facilitate interpretation of observed water-quality
+#' concentrations by qualifying the hydrological conditions under which
+#' sampling occurred.
+#'
+#' Typical applications include:
+#'
+#' - interpretation of suspended solids (MES),
+#' - phosphorus transfer analysis,
+#' - pesticide transfer analysis,
+#' - eutrophication studies,
+#' - annual water-quality assessments,
+#' - explanatory comments in monitoring reports.
+#'
+#' @param pluie_30j Cumulative liquid precipitation over the previous
+#' 30 days (mm).
+#' @param swi Soil Wetness Index (SWI), generally obtained from
+#' daily SIM2 data.
+#'
+#' @return Character string describing the hydroclimatic context:
+#'
+#' \describe{
+#'
+#' \item{"Très sec"}{
+#' Very dry antecedent conditions.
+#' Low rainfall during the previous month and very dry soils.
+#' Sampling conditions are generally unfavourable to runoff and transfer
+#' processes.
+#' }
+#'
+#' \item{"Sec"}{
+#' Dry conditions.
+#' Limited runoff expected.
+#' }
+#'
+#' \item{"Normal"}{
+#' Conditions close to climatological averages.
+#' }
+#'
+#' \item{"Humide"}{
+#' Wet antecedent conditions.
+#' Increased hydrological connectivity and greater probability of
+#' transfer processes.
+#' }
+#'
+#' \item{"Très humide"}{
+#' Exceptionally wet conditions.
+#' High runoff potential, saturated soils and strong transfer potential
+#' for suspended solids, phosphorus and pesticides.
+#' }
+#'
+#' }
+#'
+#' @details
+#'
+#' The diagnostic combines:
+#'
+#' \itemize{
+#'
+#' \item cumulative precipitation over the previous 30 days;
+#'
+#' \item soil wetness represented by the SWI.
+#'
+#' }
+#'
+#' Current thresholds are empirical and intended as a first-level
+#' interpretation tool.
+#'
+#' The default classification is:
+#'
+#' \tabular{lll}{
+#' Context \tab Rainfall over 30 days \tab SWI \cr
+#' Très sec \tab < 20 mm \tab < 0.20 \cr
+#' Sec \tab < 40 mm \tab < 0.40 \cr
+#' Normal \tab intermediate values \tab intermediate values \cr
+#' Humide \tab > 60 mm \tab > 0.60 \cr
+#' Très humide \tab > 100 mm \tab > 0.80 \cr
+#' }
+#'
+#' These thresholds may be adapted in future versions to account for
+#' basin-specific hydrological behaviour.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' diagnose_sampling_conditions(
+#'   pluie_30j = 15,
+#'   swi = 0.12
+#' )
+#'
+#' diagnose_sampling_conditions(
+#'   pluie_30j = 120,
+#'   swi = 0.87
+#' )
+#'
+#' }
+#'
+#' @export
+diagnose_sampling_conditions <- function(
+    pluie_30j,
+    swi
+) {
+
+  if(
+    pluie_30j > 100 &
+    swi > 0.8
+  ) {
+    return("Très humide")
+  }
+
+  if(
+    pluie_30j > 60 &
+    swi > 0.6
+  ) {
+    return("Humide")
+  }
+
+  if(
+    pluie_30j < 20 &
+    swi < 0.2
+  ) {
+    return("Très sec")
+  }
+
+  if(
+    pluie_30j < 40 &
+    swi < 0.4
+  ) {
+    return("Sec")
+  }
+
+  "Normal"
+
+}
+
+```
+
+# generate_hydroclimatic_comment
+
+```{r function-generate_hydroclimatic_comment}
+
+#' Generate a hydroclimatic interpretation comment
+#'
+#' Generates a standardized textual interpretation of the
+#' hydroclimatic conditions prevailing at the time of a
+#' water-quality measurement.
+#'
+#' The generated comment is intended to facilitate the drafting
+#' of annual reports, water-body assessments, monitoring reports
+#' and quality-of-water interpretations.
+#'
+#' The comment relies on the hydroclimatic context determined by
+#' `diagnose_sampling_conditions()`.
+#'
+#' Typical applications include:
+#'
+#' - annual water-quality reports;
+#' - phosphorus transfer assessments;
+#' - suspended solids (MES) interpretation;
+#' - eutrophication studies;
+#' - monitoring station summaries;
+#' - contextualisation of analytical results.
+#'
+#' @param pluie_30j Cumulative liquid precipitation over the previous
+#' 30 days (mm).
+#' @param swi Soil Wetness Index (SWI).
+#'
+#' @return Character string containing a ready-to-use interpretation.
+#'
+#' @details
+#'
+#' The function first determines the hydroclimatic context using
+#' `diagnose_sampling_conditions()`.
+#'
+#' Depending on the diagnosed context, a sentence is generated that
+#' can be directly reused in reports and presentations.
+#'
+#' Example outputs:
+#'
+#' \describe{
+#'
+#' \item{"Très sec"}{
+#' "Le prélèvement a été réalisé dans un contexte hydroclimatique
+#' très sec caractérisé par des précipitations limitées et des
+#' sols peu humides."
+#' }
+#'
+#' \item{"Sec"}{
+#' "Le prélèvement a été réalisé dans un contexte hydroclimatique
+#' sec, peu favorable au ruissellement et aux transferts diffus."
+#' }
+#'
+#' \item{"Normal"}{
+#' "Le prélèvement a été réalisé dans des conditions proches
+#' des normales saisonnières."
+#' }
+#'
+#' \item{"Humide"}{
+#' "Le prélèvement a été réalisé dans un contexte humide pouvant
+#' favoriser les transferts vers les milieux aquatiques."
+#' }
+#'
+#' \item{"Très humide"}{
+#' "Le prélèvement a été réalisé dans un contexte très humide
+#' caractérisé par des sols humides et des précipitations importantes,
+#' favorables au ruissellement et aux transferts de contaminants."
+#' }
+#'
+#' }
+#'
+#' This function can be used to automatically generate comments
+#' associated with water-quality observations, monitoring campaigns
+#' or annual assessments.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' generate_hydroclimatic_comment(
+#'   pluie_30j = 15,
+#'   swi = 0.12
+#' )
+#'
+#' generate_hydroclimatic_comment(
+#'   pluie_30j = 120,
+#'   swi = 0.87
+#' )
+#'
+#' }
+#'
+#' @export
+generate_hydroclimatic_comment <- function(
+    pluie_30j,
+    swi
+) {
+
+  contexte <- diagnose_sampling_conditions(
+    pluie_30j,
+    swi
+  )
+
+  paste0(
+    "Le prélèvement a été réalisé dans un contexte hydroclimatique : ",
+    contexte,
+    "."
+  )
+
+}
+
+```
+
+# plot_annual_hydroclimatic_context
+
+```{r function-plot_annual_hydroclimatic_context}
+
+#' Plot annual hydroclimatic context
+#'
+#' Produces a synthetic visualization of the hydroclimatic conditions
+#' observed during a year from SIM2 data.
+#'
+#' This function is intended to summarize the meteorological and
+#' hydrological context that may influence water quality and ecological
+#' status.
+#'
+#' Typical applications include:
+#'
+#' - annual water-body assessments;
+#' - basin diagnostics;
+#' - phosphorus transfer studies;
+#' - eutrophication analyses;
+#' - annual monitoring reports;
+#' - presentation material for technical committees.
+#'
+#' @param data Data frame generated by
+#' `compute_hydro_climate_metrics()`.
+#'
+#' @return A ggplot object.
+#'
+#' @details
+#'
+#' The input data frame should contain at least:
+#'
+#' \describe{
+#'
+#' \item{date}{
+#' Daily observation date.
+#' }
+#'
+#' \item{precip_3j}{
+#' Rainfall accumulated over the previous 3 days (mm).
+#' }
+#'
+#' \item{precip_7j}{
+#' Rainfall accumulated over the previous 7 days (mm).
+#' }
+#'
+#' \item{precip_30j}{
+#' Rainfall accumulated over the previous 30 days (mm).
+#' }
+#'
+#' }
+#'
+#' These indicators provide a synthetic representation of:
+#'
+#' \itemize{
+#' \item short-term runoff conditions (3 days),
+#' \item weekly catchment response (7 days),
+#' \item long-term hydrological recharge (30 days).
+#' }
+#'
+#' The resulting graphic may be used to identify:
+#'
+#' \itemize{
+#' \item dry periods,
+#' \item recharge periods,
+#' \item exceptionally wet months,
+#' \item potential transfer periods for suspended solids,
+#' phosphorus or pesticides.
+#' }
+#'
+#' @section Interpretation:
+#'
+#' High values of `precip_30j` generally indicate wet antecedent
+#' conditions and increased hydrological connectivity.
+#'
+#' High values of `precip_3j` generally correspond to recent rainfall
+#' events potentially generating runoff.
+#'
+#' Combining these indicators helps to interpret whether observed
+#' concentrations result from:
+#'
+#' \itemize{
+#' \item runoff,
+#' \item drainage,
+#' \item diffuse transfers,
+#' \item dilution following rainfall events.
+#' }
+#'
+#' @examples
+#' \dontrun{
+#'
+#' sim2 <- get_sim2_from_point(
+#'   con,
+#'   x = 331000,
+#'   y = 6749000
+#' )
+#'
+#' metrics <- compute_hydro_climate_metrics(
+#'   sim2
+#' )
+#'
+#' plot_annual_hydroclimatic_context(
+#'   metrics
+#' )
+#'
+#' }
+#'
+#' @export
+plot_annual_hydroclimatic_context <- function(
+    data
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = date,
+      y = precip_30j
+    )
+  ) +
+    ggplot2::geom_line(
+      colour = "blue"
+    ) +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+
+# compute_hydrological_year_statistics
+
+```{r function-compute_hydrological_year_statistics}
+
+#' Compute hydrological year statistics
+#'
+#' Computes annual precipitation totals and anomalies relative to
+#' a reference period for a SIM2 point.
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf POINT or c(x,y) coordinates in Lambert 93.
+#' @param variable SIM2 variable.
+#' @param hydro_year_start_month First month of the hydrological year.
+#' @param reference_period Reference climatology period.
+#'
+#' @return data.frame
+#' @export
+compute_hydrological_year_statistics <- function(
+    con,
+    point,
+    variable = "precip",
+    hydro_year_start_month = 9,
+    reference_period = c(1991, 2020)
+) {
+
+  if (!inherits(point, "sf") &&
+      !inherits(point, "sfc")) {
+
+    point <- prepare_point(
+      point[1],
+      point[2]
+    )
+
+  }
+
+  cell <- find_nearest_sim2_cell(
+    con,
+    point,
+    table = "sim2_grille"
+  )
+
+  data <- get_sim2_daily_series(
+    con,
+    lambx = cell$lambx,
+    lamby = cell$lamby
+  )
+
+  data$date <- as.Date(data$date)
+
+  data$annee <- lubridate::year(
+    data$date
+  )
+
+  data$mois <- lubridate::month(
+    data$date
+  )
+
+  data$hydro_year <- ifelse(
+    data$mois >= hydro_year_start_month,
+    data$annee + 1,
+    data$annee
+  )
+
+  annuel <- stats::aggregate(
+    data[[variable]],
+    by = list(
+      hydro_year = data$hydro_year
+    ),
+    FUN = sum,
+    na.rm = TRUE
+  )
+
+  names(annuel)[2] <- "annual_sum"
+
+  normale <- mean(
+    annuel$annual_sum[
+      annuel$hydro_year >= reference_period[1] &
+      annuel$hydro_year <= reference_period[2]
+    ],
+    na.rm = TRUE
+  )
+
+  annuel$normal <- normale
+
+  annuel$ratio_to_normal <- 100 *
+    annuel$annual_sum /
+    normale
+
+  annuel
+
+}
+
+```
+
+
+# plot_precipitation_anomaly_by_hydrological_year
+
+```{r function-plot_precipitation_anomaly_by_hydrological_year}
+
+#' Plot precipitation anomaly by hydrological year
+#'
+#' Plot annual precipitation relative to the climatological normal.
+#'
+#' @param con PostgreSQL connection.
+#' @param point sf POINT or c(x,y).
+#' @param variable SIM2 variable.
+#' @param hydro_year_start_month Start month of hydrological year.
+#' @param reference_period Reference period.
+#'
+#' @return ggplot
+#' @export
+plot_precipitation_anomaly_by_hydrological_year <- function(
+    con,
+    point,
+    variable = "precip",
+    hydro_year_start_month = 9,
+    reference_period = c(1991, 2020)
+) {
+
+  stats <- compute_hydrological_year_statistics(
+    con = con,
+    point = point,
+    variable = variable,
+    hydro_year_start_month = hydro_year_start_month,
+    reference_period = reference_period
+  )
+
+  stats$classe <- ifelse(
+    stats$ratio_to_normal >= 100,
+    "Humide",
+    "Sec"
+  )
+
+  if (hydro_year_start_month == 1) {
+
+  stats$label_hydro_year <- as.character(
+    stats$hydro_year
+  )
+
+} else {
+
+  stats$label_hydro_year <- paste0(
+    stats$hydro_year - 1,
+    "-",
+    stats$hydro_year
+  )
+
+}
+  
+if (hydro_year_start_month == 1) {
+
+  stats$label_hydro_year <- as.character(
+    stats$hydro_year
+  )
+
+} else {
+
+  stats$label_hydro_year <- paste0(
+    stats$hydro_year - 1,
+    "-",
+    stats$hydro_year
+  )
+
+}
+
+mois_fr <- c(
+  "janvier",
+  "février",
+  "mars",
+  "avril",
+  "mai",
+  "juin",
+  "juillet",
+  "août",
+  "septembre",
+  "octobre",
+  "novembre",
+  "décembre"
+)
+
+mois_debut <- mois_fr[
+  hydro_year_start_month
+]
+
+mois_fin <- mois_fr[
+  ((hydro_year_start_month + 10) %% 12) + 1
+]
+
+ggplot2::ggplot(
+  stats,
+  ggplot2::aes(
+    x = factor(
+      label_hydro_year,
+      levels = label_hydro_year
+    ),
+    y = ratio_to_normal,
+    fill = classe
+  )
+) +
+
+  ggplot2::geom_col(
+    width = 0.92,
+    colour = "grey30",
+    linewidth = 0.2
+  ) +
+
+  ggplot2::geom_hline(
+    yintercept = 100,
+    linewidth = 0.4,
+    colour = "black"
+  ) +
+
+  ggplot2::scale_fill_manual(
+    values = c(
+      "Sec" = "#c8ab63",
+      "Humide" = "#77b7ad"
+    )
+  ) +
+
+  ggplot2::scale_y_continuous(
+    limits = c(0, 200),
+    breaks = seq(
+      0,
+      200,
+      50
+    ),
+    expand = c(0, 0)
+  ) +
+
+  ggplot2::labs(
+    title =
+      "Rapport à la normale du cumul des précipitations",
+
+    subtitle = paste0(
+      "Année hydrologique : ",
+      mois_debut,
+      " → ",
+      mois_fin,
+      " | Normale ",
+      reference_period[1],
+      "-",
+      reference_period[2]
+    ),
+
+    x = NULL,
+
+    y = "Rapport à la normale (%)"
+  ) +
+
+  ggplot2::theme_bw() +
+
+  ggplot2::theme(
+
+    legend.position = "none",
+
+    plot.title =
+      ggplot2::element_text(
+        face = "bold",
+        size = 16
+      ),
+
+    plot.subtitle =
+      ggplot2::element_text(
+        size = 12
+      ),
+
+    axis.text.x =
+      ggplot2::element_text(
+        angle = 90,
+        hjust = 0.5,
+        vjust = 0.5,
+        size = 8
+      ),
+
+    panel.grid.minor =
+      ggplot2::element_blank(),
+
+    panel.grid.major.x =
+      ggplot2::element_line(
+        colour = "grey90"
+      ),
+
+    panel.grid.major.y =
+      ggplot2::element_line(
+        colour = "grey85"
+      )
+  )
+}
+
+```
+
+# sim2_points_to_grid
+
+```{r function-sim2_points_to_grid}
+
+#' Convert SIM2 grid points into square grid cells
+#'
+#' Converts SIM2 centre points into square polygons using the
+#' original Lambert II étendu projection of the SIM2 grid.
+#'
+#' @param points An sf object containing POINT geometries.
+#' Coordinates must be stored in Lambert-93 (EPSG:2154).
+#' @param cellsize Size of square cells in metres.
+#' Default: 8000.
+#' @param crs_grid CRS used to construct the original grid.
+#' Default: 27572 (Lambert II étendu).
+#'
+#' @return An sf object containing POLYGON geometries,
+#' transformed back into the original CRS.
+#' Original attributes are preserved.
+#'
+#' @details
+#'
+#' The input points are first transformed into Lambert II étendu.
+#' Square polygons are then constructed around each point.
+#' Finally, the polygons are transformed back into the original CRS.
+#'
+#' This ensures that the grid cells respect the original SIM2
+#' grid geometry.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' sim2_grid <- read_sf(
+#'   con,
+#'   schema = "meteo",
+#'   table = "sim2_grille"
+#' )
+#'
+#' sim2_polygons <- sim2_points_to_grid(
+#'   points = sim2_grid
+#' )
+#'
+#' plot(sf::st_geometry(sim2_polygons))
+#'
+#' }
+#'
+#' @export
+sim2_points_to_grid <- function(
+    points,
+    cellsize = 8000,
+    crs_grid = 27572
+) {
+
+  if (!inherits(points, "sf")) {
+    stop("points must be an sf object.")
+  }
+
+  if (is.na(sf::st_crs(points))) {
+    stop("points must have a valid CRS.")
+  }
+
+  if (any(
+    sf::st_geometry_type(points) != "POINT"
+  )) {
+    stop("All geometries must be POINT.")
+  }
+
+  if (!is.numeric(cellsize) ||
+      length(cellsize) != 1 ||
+      !is.finite(cellsize) ||
+      cellsize <= 0) {
+    stop("cellsize must be a positive numeric value.")
+  }
+
+  if (nrow(points) == 0) {
+    stop("points contains no features.")
+  }
+
+  # CRS d'origine des données
+  crs_original <- sf::st_crs(points)
+
+  # Transformation vers le CRS historique de la grille SIM2
+  points_grid <- sf::st_transform(
+    points,
+    crs_grid
+  )
+
+  # Coordonnées des centres
+  coords <- sf::st_coordinates(
+    points_grid
+  )
+
+  demi_cellule <- cellsize / 2
+
+  # Construction des carrés de 8 km
+  polygons <- lapply(
+    seq_len(nrow(points_grid)),
+    function(i) {
+
+      x <- coords[i, 1]
+      y <- coords[i, 2]
+
+      sf::st_polygon(
+        list(
+          matrix(
+            c(
+              x - demi_cellule, y - demi_cellule,
+              x + demi_cellule, y - demi_cellule,
+              x + demi_cellule, y + demi_cellule,
+              x - demi_cellule, y + demi_cellule,
+              x - demi_cellule, y - demi_cellule
+            ),
+            ncol = 2,
+            byrow = TRUE
+          )
+        )
+      )
+    }
+  )
+
+  geometry <- sf::st_sfc(
+    polygons,
+    crs = sf::st_crs(points_grid)
+  )
+
+  # Remplacement de la géométrie
+  sf::st_geometry(points_grid) <- geometry
+
+  # Retour dans le CRS initial (Lambert-93)
+  points_grid <- sf::st_transform(
+    points_grid,
+    crs_original
+  )
+
+  return(points_grid)
+
+}
+
+```
+
+
+
+
+
+# plot_current_hydrological_year_precipitation_map
+
+```{r function-plot_current_hydrological_year_precipitation_map}
+
+
+#' Plot precipitation anomaly map on a territory
+#'
+#' Displays precipitation anomalies on a territory using square
+#' SIM2 grid cells (8 km x 8 km by default).
+#'
+#' For each SIM2 cell intersecting the territory, the map displays
+#' the ratio between precipitation observed during a hydrological
+#' year and the climatological normal over a reference period.
+#'
+#' Watercourses can be superimposed from the ICE Vilaine inventory.
+#'
+#' @param con PostgreSQL connection.
+#' @param territoire sf polygon used for clipping and map extent.
+#' @param date_debut_hydro_year First day of the hydrological year.
+#' Example: as.Date("2025-09-01").
+#' The end date is automatically calculated 12 months later.
+#' @param mois Optional numeric vector specifying the calendar
+#' months to include in the comparison (1 to 12).
+#' If NULL, all months of the hydrological year are used.
+#' Example: c(1, 2, 3) for January to March.
+#' @param variable SIM2 variable. Default: "precip".
+#' @param reference_period Reference climatology period.
+#'@param titre Map title.
+#'@param sous_titre Map subtitle.
+#' @param cours_eau Optional sf LINESTRING layer.
+#' If NULL, watercourses are automatically loaded from
+#' r400_cours_deau.ice_vilaine_troncons_strahler.
+#' @param strahler_min Minimum Strahler order displayed.
+#' @param couleur_cours_eau Watercourse colour.
+#' @param taille_cours_eau Watercourse line width.
+#' @param cellsize SIM2 grid cell size in metres.
+#' Default: 8000.
+#'
+#' @return ggplot object.
+#'
+#' @details
+#'
+#' For each SIM2 cell:
+#'
+#' ratio (%) =
+#'
+#' observed precipitation during the selected hydrological year
+#'
+#' /
+#'
+#' climatological mean precipitation over the reference period
+#'
+#' * 100
+#'
+#' Interpretation:
+#'
+#' - < 90 % : drier than normal
+#' - 90 - 110 % : close to normal
+#' - > 110 % : wetter than normal
+#'
+#' SIM2 grid points are converted into square polygons using
+#' sim2_points_to_grid().
+#'
+#' @examples
+#' \dontrun{
+#'
+#' cantache <- get_masse_eau_geometry(
+#'   con,
+#'   code_me = "FRGR2260"
+#' )
+#'
+#' plot_current_hydrological_year_precipitation_map(
+#'   con = con,
+#'   territoire = cantache,
+#'   date_debut_hydro_year = as.Date("2025-09-01"),
+#'   strahler_min = 3
+#' )
+#'
+#' }
+#'
+#' @export
+plot_current_hydrological_year_precipitation_map <- function(
+    con,
+    territoire,
+    date_debut_hydro_year,
+    variable = "precip",
+    titre="Rapport à la normale des précipitations",
+    sous_titre=NULL,
+    reference_period = c(1991, 2020),
+    mois = NULL,
+    cours_eau = NULL,
+    strahler_min = 2,
+    couleur_cours_eau = "#00BFFF",
+    taille_cours_eau = 0.3,
+    cellsize = 8000
+) {
+
+  # Vérifications
+  if (!inherits(territoire, "sf")) {
+    stop("territoire must be an sf object.")
+  }
+
+  if (is.na(sf::st_crs(territoire))) {
+    stop("territoire must have a valid CRS.")
+  }
+
+  date_debut_hydro_year <- as.Date(
+    date_debut_hydro_year
+  )
+
+  if (length(date_debut_hydro_year) != 1 ||
+      is.na(date_debut_hydro_year)) {
+    stop("date_debut_hydro_year must be a valid date.")
+  }
+
+  # Calcul de la date de fin
+  date_fin_hydro_year <- seq(
+    date_debut_hydro_year,
+    by = "12 months",
+    length.out = 2
+  )[2]
+
+  # Validation des mois
+if (!is.null(mois)) {
+
+  if (!is.numeric(mois) ||
+      length(mois) == 0 ||
+      any(is.na(mois)) ||
+      any(!is.finite(mois)) ||
+      any(mois != as.integer(mois)) ||
+      any(mois < 1 | mois > 12) ||
+      anyDuplicated(mois)) {
+
+    stop(
+      "mois must be NULL or a vector of unique integers between 1 and 12."
+    )
+
+  }
+
+  mois <- sort(as.integer(mois))
+
+} else {
+
+  mois <- 1:12
+
+}
+  
+  # --------------------------------------------------
+  # 1. Chargement et conversion de la grille SIM2
+  # --------------------------------------------------
+
+  sim2_points <- read_sf(
+    con,
+    schema = "meteo",
+    table = "sim2_grille"
+  )
+
+  # Conversion des points en mailles polygonales
+  sim2_grid <- sim2_points_to_grid(
+    points = sim2_points,
+    cellsize = cellsize
+  )
+
+  # Sélection des mailles intersectant le territoire
+  selection <- lengths(
+    sf::st_intersects(
+      sim2_grid,
+      territoire
+    )
+  ) > 0
+
+  sim2_grid <- sim2_grid[
+    selection,
+  ]
+
+  if (nrow(sim2_grid) == 0) {
+    stop(
+      "No SIM2 cell intersects territoire."
+    )
+  }
+
+  # --------------------------------------------------
+  # 2. Calcul des statistiques par maille
+  # --------------------------------------------------
+
+  if (!variable %in% names(
+    get_sim2_daily_series(
+      con,
+      lambx = sim2_grid$lambx[1],
+      lamby = sim2_grid$lamby[1]
+    )
+  )) {
+    stop(
+      paste0(
+        "Unknown SIM2 variable: ",
+        variable
+      )
+    )
+  }
+
+  
+# --------------------------------------------------
+# Calcul des statistiques par maille
+# --------------------------------------------------
+
+# --------------------------------------------------
+# Calcul des statistiques dans PostgreSQL
+# --------------------------------------------------
+
+stats_grid <- get_sim2_hydrological_statistics(
+  con = con,
+  sim2_grid = sim2_grid,
+  date_debut_hydro_year = date_debut_hydro_year,
+  variable = variable,
+  reference_period = reference_period,
+  mois = mois
+)
+
+# --------------------------------------------------
+# Récupération des résultats
+# --------------------------------------------------
+
+index <- match(
+  paste(sim2_grid$lambx, sim2_grid$lamby),
+  paste(stats_grid$lambx, stats_grid$lamby)
+)
+
+sim2_grid$cumul <- stats_grid$cumul[index]
+sim2_grid$normale <- stats_grid$normale[index]
+sim2_grid$ratio <- stats_grid$ratio[index]
+
+
+  # Jointure sans perte de la géométrie sf
+  index <- match(
+    paste(
+      sim2_grid$lambx,
+      sim2_grid$lamby
+    ),
+    paste(
+      stats_grid$lambx,
+      stats_grid$lamby
+    )
+  )
+
+  sim2_grid$ratio <- stats_grid$ratio[index]
+
+  # --------------------------------------------------
+  # 3. Chargement des cours d'eau
+  # --------------------------------------------------
+
+  if (is.null(cours_eau)) {
+
+    cours_eau <- read_sf(
+      con,
+      schema = "r400_cours_deau",
+      table = "ice_vilaine_troncons_strahler"
+    )
+
+    cours_eau <- sf::st_zm(
+      cours_eau,
+      drop = TRUE,
+      what = "ZM"
+    )
+
+    col_strahler <- names(cours_eau)[
+      grepl(
+        "strahler",
+        names(cours_eau),
+        ignore.case = TRUE
+      )
+    ][1]
+
+    if (length(col_strahler) > 0 &&
+        !is.na(col_strahler)) {
+
+      cours_eau <- cours_eau[
+        !is.na(cours_eau[[col_strahler]]) &
+        cours_eau[[col_strahler]] >= strahler_min,
+      ]
+
+    }
+
+    # Buffer de 2 km autour du territoire
+    territoire_metric <- sf::st_transform(
+      territoire,
+      2154
+    )
+
+    territoire_buffer <- sf::st_transform(
+      sf::st_buffer(
+        territoire_metric,
+        2000
+      ),
+      sf::st_crs(cours_eau)
+    )
+
+    cours_eau <- cours_eau[
+      lengths(
+        sf::st_intersects(
+          cours_eau,
+          territoire_buffer
+        )
+      ) > 0,
+    ]
+
+  }
+
+  # --------------------------------------------------
+  # 4. Emprise cartographique
+  # --------------------------------------------------
+
+  territoire_metric <- sf::st_transform(
+    territoire,
+    2154
+  )
+
+  bbox_metric <- sf::st_bbox(
+    sf::st_buffer(
+      territoire_metric,
+      1000
+    )
+  )
+
+  bbox_geometry <- sf::st_as_sfc(
+    bbox_metric
+  )
+
+  bbox <- sf::st_bbox(
+    sf::st_transform(
+      bbox_geometry,
+      sf::st_crs(territoire)
+    )
+  )
+
+  # --------------------------------------------------
+  # 5. Préparation des labels
+  # --------------------------------------------------
+
+  afficher_labels <- nrow(sim2_grid) <= 20
+  
+  if(is.null(sous_titre))
+  {
+  subtitle = paste0(
+  "Période : ",
+  format(date_debut_hydro_year, "%d/%m/%Y"),
+  " au ",
+  format(date_fin_hydro_year - 1, "%d/%m/%Y"),
+  "\nMois comparés : ",
+  paste(
+    sprintf("%02d", mois),
+    collapse = ", "
+  ),
+  " | Normale : ",
+  reference_period[1],
+  "-",
+  reference_period[2]
+)} else
+{subtitle<-sous_titre}
+  
+
+  # --------------------------------------------------
+  # 6. Construction de la carte
+  # --------------------------------------------------
+
+  p <- ggplot2::ggplot() +
+
+    # Mailles SIM2 polygonales
+    ggplot2::geom_sf(
+      data = sim2_grid,
+      ggplot2::aes(
+        fill = ratio
+      ),
+      colour = "grey60",
+      linewidth = 0.1
+    ) +
+
+    # Échelle des couleurs
+    ggplot2::scale_fill_gradient2(
+      low = "#D73027",
+      mid = "#FFFFBF",
+      high = "#1A9850",
+      midpoint = 100,
+      name = "Rapport\nà la normale",
+      na.value = "grey85"
+    ) +
+
+    # Cours d'eau
+    ggplot2::geom_sf(
+      data = cours_eau,
+      colour = couleur_cours_eau,
+      linewidth = taille_cours_eau
+    ) +
+
+    # Limites du territoire
+    ggplot2::geom_sf(
+      data = territoire,
+      fill = NA,
+      colour = "black",
+      linewidth = 0.8
+    ) +
+
+    # Emprise
+    ggplot2::coord_sf(
+      xlim = c(
+        bbox["xmin"],
+        bbox["xmax"]
+      ),
+      ylim = c(
+        bbox["ymin"],
+        bbox["ymax"]
+      )
+    ) +
+
+    # Titres
+    ggplot2::labs(
+      title = titre,
+      subtitle = subtitle
+    ) +
+
+    ggplot2::theme_bw() +
+
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(
+        face = "bold"
+      ),
+      legend.position = "right"
+    )
+
+  # --------------------------------------------------
+  # 7. Affichage des valeurs dans les mailles
+  # --------------------------------------------------
+
+  if (afficher_labels) {
+
+    centres <- sf::st_point_on_surface(
+      sim2_grid
+    )
+
+    centres$label <- ifelse(
+      is.na(centres$ratio),
+      NA_character_,
+      paste0(
+        round(centres$ratio),
+        "%"
+      )
+    )
+
+    p <- p +
+      ggplot2::geom_sf_text(
+        data = centres,
+        ggplot2::aes(
+          label = label
+        ),
+        size = 3
+      )
+
+  }
+
+  return(p)
+
+}
+
+
+```
+
+
+# plot_precip_mensuelles
+
+```{r function-plot_precip_mensuelles}
+
+#' Tracer les précipitations mensuelles et les comparer à une climatologie
+#'
+#' Produit un graphique des cumuls mensuels de précipitations (pluie et neige
+#' en équivalent eau) issus du modèle SIM2 de Météo-France. Les cumuls de la
+#' période étudiée sont comparés aux statistiques mensuelles calculées sur
+#' une période de référence.
+#'
+#' Pour chaque mois calendaire, la climatologie de référence comprend :
+#' \itemize{
+#'   \item la moyenne des cumuls mensuels ;
+#'   \item la médiane ;
+#'   \item le premier décile (quantile 0.1) ;
+#'   \item le neuvième décile (quantile 0.9).
+#' }
+#'
+#' Les barres représentent les cumuls observés. Leur couleur indique leur
+#' position par rapport aux déciles et à la médiane de référence. Un trait
+#' noir représente la moyenne et les moustaches les déciles 1 et 9.
+#'
+#' Les mois incomplets sont représentés avec une transparence réduite et
+#' identifiés comme tels. Aucun écart en pourcentage à la moyenne n'est
+#' indiqué pour ces mois.
+#'
+#' Les données sont extraites à l'aide de [get_sim2_from_point()] à partir
+#' de la maille SIM2 la plus proche du point demandé.
+#'
+#' @param con Connexion active à la base PostgreSQL/PostGIS.
+#' @param point Localisation du point d'analyse. Peut être :
+#'   \itemize{
+#'     \item un objet `sf` ou `sfc` de type POINT, avec un système de
+#'       coordonnées défini ;
+#'     \item un vecteur numérique `c(x, y)` exprimé en Lambert 93
+#'       (EPSG:2154).
+#'   }
+#'   Si `NULL`, les arguments `lon` et `lat` sont utilisés. Si ceux-ci
+#'   sont également absents, le centroïde du bassin de la Vilaine est
+#'   utilisé.
+#' @param lon Longitude du point en WGS84 (EPSG:4326). Utilisée uniquement
+#'   lorsque `point` est `NULL`.
+#' @param lat Latitude du point en WGS84 (EPSG:4326). Utilisée uniquement
+#'   lorsque `point` est `NULL`.
+#' @param date_debut Date de début de la période étudiée. Accepte un objet
+#'   `Date` ou une chaîne au format `YYYY-MM-DD`. Par défaut, le premier
+#'   jour du mois situé onze mois avant le mois courant.
+#' @param date_fin Date de fin de la période étudiée. Accepte un objet
+#'   `Date` ou une chaîne au format `YYYY-MM-DD`. Par défaut, la date du jour.
+#' @param reference_period Vecteur numérique de deux années définissant
+#'   la période de référence. Par défaut, `c(1991, 2020)`.
+#' @param titre_point Nom ou description du point utilisé dans le sous-titre
+#'   du graphique. Si `NULL`, les coordonnées géographiques sont affichées.
+#'
+#' @return Un objet graphique de classe `ggplot`. Les données utilisées
+#'   pour le graphique sont accessibles via `graphique$data`.
+#'
+#' @details
+#' Les précipitations sont calculées comme la somme de la pluie liquide
+#' (`preliq`) et de la neige en équivalent eau (`prenei`), exprimées en
+#' millimètres par jour.
+#'
+#' Un mois est considéré comme complet lorsque toutes les journées
+#' calendaires du mois disposent d'une valeur de précipitation non manquante.
+#' Seuls les mois complets de la période de référence sont utilisés pour
+#' calculer les statistiques climatologiques.
+#'
+#' La climatologie est calculée séparément pour chacun des douze mois
+#' calendaires. Par exemple, les cumuls observés en janvier sont comparés
+#' aux cumuls des mois de janvier de la période de référence.
+#'
+#' @examples
+#' \dontrun{
+#' # Connexion à la base
+#' con <- connect_postgis(read_db_config("config.yml"))
+#'
+#' # Graphique au centroïde du bassin de la Vilaine
+#' graphique <- plot_precip_mensuelles(con)
+#'
+#' # Point défini en Lambert 93
+#' graphique_rennes <- plot_precip_mensuelles(
+#'   con,
+#'   point = c(351800, 6787300),
+#'   date_debut = "2022-01-01",
+#'   date_fin = "2025-12-31",
+#'   titre_point = "Rennes"
+#' )
+#'
+#' # Point défini en WGS84
+#' graphique_redon <- plot_precip_mensuelles(
+#'   con,
+#'   lon = -2.084,
+#'   lat = 47.649,
+#'   date_debut = "2025-10-01",
+#'   titre_point = "Redon"
+#' )
+#'
+#' # Export du graphique
+#' ggplot2::ggsave(
+#'   "precipitations_mensuelles.png",
+#'   graphique,
+#'   width = 10,
+#'   height = 6,
+#'   dpi = 150
+#' )
+#'
+#' disconnect_postgis(con)
+#' }
+#'
+#' @seealso [get_sim2_from_point()], [find_nearest_sim2_cell()]
+#'
+#' @importFrom rlang .data
+#' @export
+
+plot_precip_mensuelles <- function(
+    con,
+    point = NULL,
+    lon = NULL,
+    lat = NULL,
+    date_debut = NULL,
+    date_fin = Sys.Date(),
+    reference_period = c(1991, 2020),
+    titre_point = NULL
+) {
+
+  # ------------------------------------------------------------------
+  # 1. Vérification des paramètres
+  # ------------------------------------------------------------------
+
+  if (!db_connection_is_valid(con)) {
+    stop("La connexion à la base de données n'est pas valide.",
+         call. = FALSE)
+  }
+
+  if (!is.null(lon) && !is.null(point)) {
+    warning("L'argument `lon` est ignoré car `point` est renseigné.",
+            call. = FALSE)
+  }
+
+  if (!is.null(lat) && !is.null(point)) {
+    warning("L'argument `lat` est ignoré car `point` est renseigné.",
+            call. = FALSE)
+  }
+
+  if (xor(is.null(lon), is.null(lat)) && is.null(point)) {
+    stop("Les arguments `lon` et `lat` doivent être renseignés ensemble.",
+         call. = FALSE)
+  }
+
+  if (!is.null(lon) &&
+      (!is.numeric(lon) || length(lon) != 1 || !is.finite(lon))) {
+    stop("`lon` doit être une longitude numérique valide.",
+         call. = FALSE)
+  }
+
+  if (!is.null(lat) &&
+      (!is.numeric(lat) || length(lat) != 1 || !is.finite(lat))) {
+    stop("`lat` doit être une latitude numérique valide.",
+         call. = FALSE)
+  }
+
+  if (length(reference_period) != 2 ||
+      !is.numeric(reference_period) ||
+      anyNA(reference_period) ||
+      reference_period[1] > reference_period[2]) {
+    stop("`reference_period` doit contenir deux années valides et croissantes.",
+         call. = FALSE)
+  }
+
+  reference_period <- as.integer(reference_period)
+
+  mois_fr <- c(
+  "janvier", "février", "mars", "avril",
+  "mai", "juin", "juillet", "août",
+  "septembre", "octobre", "novembre", "décembre"
+)
+  
+  if (is.null(date_debut)) {
+    date_debut <- lubridate::floor_date(
+      lubridate::add_with_rollback(
+        Sys.Date(),
+        months(-11)
+      ),
+      unit = "month"
+    )
+  }
+
+  date_debut <- as.Date(date_debut)
+  date_fin <- as.Date(date_fin)
+
+  if (length(date_debut) != 1 || is.na(date_debut) ||
+      length(date_fin) != 1 || is.na(date_fin)) {
+    stop("`date_debut` et `date_fin` doivent être des dates valides.",
+         call. = FALSE)
+  }
+
+  if (date_debut > date_fin) {
+    stop("`date_debut` doit être antérieure ou égale à `date_fin`.",
+         call. = FALSE)
+  }
+
+  # ------------------------------------------------------------------
+  # 2. Préparation du point géographique
+  # ------------------------------------------------------------------
+
+  if (is.null(point)) {
+
+    if (!is.null(lon) && !is.null(lat)) {
+
+      # Coordonnées WGS84
+      point <- sf::st_sfc(
+        sf::st_point(c(lon, lat)),
+        crs = 4326
+      )
+
+    } else {
+
+      # Par défaut : centroïde du bassin de la Vilaine
+      bassin <- sf::st_read(
+        con,
+        query = paste(
+          "SELECT ST_Union(geom) AS geom",
+          "FROM r300_territoire_sage.masses_eau"
+        ),
+        quiet = TRUE
+      )
+
+      if (nrow(bassin) == 0 || all(sf::st_is_empty(bassin))) {
+        stop("Impossible de récupérer la géométrie du bassin de la Vilaine.",
+             call. = FALSE)
+      }
+
+      point <- sf::st_centroid(
+        sf::st_union(sf::st_geometry(bassin))
+      )
+    }
+  }
+
+  # Conversion d'un vecteur numérique Lambert 93 en objet sf
+  if (!inherits(point, "sf") && !inherits(point, "sfc")) {
+
+    if (!is.numeric(point) ||
+        length(point) != 2 ||
+        any(!is.finite(point))) {
+      stop(
+        "`point` doit être un objet sf/sfc ou un vecteur numérique c(x, y) en Lambert 93.",
+        call. = FALSE
+      )
+    }
+
+    point <- sf::st_sfc(
+      sf::st_point(as.numeric(point)),
+      crs = 2154
+    )
+  }
+
+  # Normalisation sf -> sfc
+  if (inherits(point, "sf")) {
+    point <- sf::st_geometry(point)
+  }
+
+  if (length(point) == 0 || is.na(sf::st_crs(point))) {
+    stop("Le point doit posséder un système de coordonnées défini.",
+         call. = FALSE)
+  }
+
+  point <- point[1]
+
+  if (as.character(sf::st_geometry_type(point)) != "POINT") {
+    stop("La géométrie fournie doit être de type POINT.",
+         call. = FALSE)
+  }
+
+  # Passage en Lambert 93 pour l'extraction SIM2
+  point_l93 <- sf::st_transform(point, 2154)
+
+  coord_l93 <- sf::st_coordinates(point_l93)
+
+  x <- coord_l93[1, "X"]
+  y <- coord_l93[1, "Y"]
+
+  # ------------------------------------------------------------------
+  # 3. Extraction de la chronique SIM2
+  # ------------------------------------------------------------------
+
+  serie <- get_sim2_from_point(
+    con = con,
+    x = x,
+    y = y
+  )
+
+  variables_requises <- c("date", "precip")
+
+  variables_absentes <- setdiff(
+    variables_requises,
+    names(serie)
+  )
+
+  if (length(variables_absentes) > 0) {
+    stop(
+      paste(
+        "Colonnes absentes dans la chronique SIM2 :",
+        paste(variables_absentes, collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+
+  if (nrow(serie) == 0) {
+    stop("Aucune donnée SIM2 disponible pour ce point.",
+         call. = FALSE)
+  }
+
+  serie <- serie |>
+    dplyr::mutate(
+      date = as.Date(.data$date),
+      precip = as.numeric(.data$precip),
+    ) |>
+    dplyr::filter(!is.na(.data$date))
+
+  # ------------------------------------------------------------------
+  # 4. Agrégation mensuelle des précipitations
+  # ------------------------------------------------------------------
+
+  agreger_mensuel <- function(data) {
+
+    data |>
+      dplyr::filter(!is.na(.data$precip)) |>
+      dplyr::mutate(
+        mois = lubridate::floor_date(.data$date, "month")
+      ) |>
+      dplyr::group_by(.data$mois) |>
+      dplyr::summarise(
+        valeur = sum(.data$precip),
+        n_jours = dplyr::n_distinct(.data$date),
+        .groups = "drop"
+      ) |>
+      dplyr::mutate(
+        jours_mois = lubridate::days_in_month(.data$mois),
+        complet = .data$n_jours >= .data$jours_mois
+      )
+  }
+
+  # ------------------------------------------------------------------
+  # 5. Calcul de la climatologie mensuelle de référence
+  # ------------------------------------------------------------------
+
+  mensuel_reference <- serie |>
+    agreger_mensuel() |>
+    dplyr::filter(
+      lubridate::year(.data$mois) >= reference_period[1],
+      lubridate::year(.data$mois) <= reference_period[2],
+      .data$complet
+    ) |>
+    dplyr::mutate(
+      mois_num = lubridate::month(.data$mois)
+    )
+
+  if (nrow(mensuel_reference) == 0) {
+    stop(
+      "Aucun mois complet disponible sur la période de référence.",
+      call. = FALSE
+    )
+  }
+
+  reference <- mensuel_reference |>
+    dplyr::group_by(.data$mois_num) |>
+    dplyr::summarise(
+      moy = mean(.data$valeur),
+      q10 = stats::quantile(
+        .data$valeur, 0.1,
+        names = FALSE, type = 7
+      ),
+      q50 = stats::quantile(
+        .data$valeur, 0.5,
+        names = FALSE, type = 7
+      ),
+      q90 = stats::quantile(
+        .data$valeur, 0.9,
+        names = FALSE, type = 7
+      ),
+      n_annees = dplyr::n(),
+      .groups = "drop"
+    )
+
+  # ------------------------------------------------------------------
+  # 6. Agrégation de la période étudiée
+  # ------------------------------------------------------------------
+
+  observations <- serie |>
+    dplyr::filter(
+      .data$date >= date_debut,
+      .data$date <= date_fin
+    ) |>
+    agreger_mensuel()
+
+  if (nrow(observations) == 0) {
+    stop(
+      "Aucune donnée de précipitations sur la période demandée.",
+      call. = FALSE
+    )
+  }
+
+  # ------------------------------------------------------------------
+  # 7. Comparaison à la climatologie
+  # ------------------------------------------------------------------
+
+  niveaux <- c(
+    "Sous le décile 1",
+    "Décile 1 – médiane",
+    "Médiane – décile 9",
+    "Au-dessus du décile 9"
+  )
+
+  donnees_graphique <- observations |>
+    dplyr::mutate(
+      mois_num = lubridate::month(.data$mois)
+    ) |>
+    dplyr::left_join(reference, by = "mois_num") |>
+    dplyr::mutate(
+      x = .data$mois + 14,
+
+      ecart_pct = dplyr::if_else(
+        .data$complet & !is.na(.data$moy) & .data$moy != 0,
+        (.data$valeur / .data$moy - 1) * 100,
+        NA_real_
+      ),
+
+      classe = dplyr::case_when(
+        is.na(.data$q10) ~ NA_character_,
+        .data$valeur < .data$q10 ~ niveaux[1],
+        .data$valeur < .data$q50 ~ niveaux[2],
+        .data$valeur <= .data$q90 ~ niveaux[3],
+        TRUE ~ niveaux[4]
+      ),
+
+      classe = factor(
+        .data$classe,
+        levels = niveaux
+      ),
+
+      etiquette = dplyr::if_else(
+        .data$complet & !is.na(.data$ecart_pct),
+        sprintf("%+.0f %%", .data$ecart_pct),
+        "mois\nincomplet"
+      ),
+
+      y_etiquette = pmax(
+        .data$valeur,
+        .data$q90,
+        na.rm = TRUE
+      )
+    )
+
+  # ------------------------------------------------------------------
+  # 8. Préparation des libellés
+  # ------------------------------------------------------------------
+
+  couleurs_classes <- c(
+    "Sous le décile 1" = "#a6611a",
+    "Décile 1 – médiane" = "#dfc27d",
+    "Médiane – décile 9" = "#80cdc1",
+    "Au-dessus du décile 9" = "#018571"
+  )
+
+  lib_moy <- paste0(
+    "Moyenne ",
+    reference_period[1], "-",
+    reference_period[2]
+  )
+
+  lib_dec <- paste0(
+    "Déciles 1 à 9 ",
+    reference_period[1], "-",
+    reference_period[2]
+  )
+
+  coord_wgs84 <- sf::st_coordinates(
+    sf::st_transform(point, 4326)
+  )
+
+  if (is.null(titre_point)) {
+    titre_point <- paste0(
+      "lon ", round(coord_wgs84[1, "X"], 3),
+      ", lat ", round(coord_wgs84[1, "Y"], 3)
+    )
+  }
+
+  # ------------------------------------------------------------------
+  # 9. Construction du graphique
+  # ------------------------------------------------------------------
+
+  graphique <- ggplot2::ggplot(
+    donnees_graphique,
+    ggplot2::aes(x = .data$x)
+  ) +
+
+    ggplot2::geom_col(
+      ggplot2::aes(
+        y = .data$valeur,
+        fill = .data$classe,
+        alpha = .data$complet
+      ),
+      width = 22
+    ) +
+
+    ggplot2::geom_errorbar(
+      ggplot2::aes(
+        ymin = .data$q10,
+        ymax = .data$q90,
+        color = lib_dec
+      ),
+      width = 9,
+      linewidth = 0.6,
+      na.rm = TRUE
+    ) +
+
+    ggplot2::geom_errorbar(
+      ggplot2::aes(
+        ymin = .data$moy,
+        ymax = .data$moy,
+        color = lib_moy
+      ),
+      width = 24,
+      linewidth = 1,
+      na.rm = TRUE
+    ) +
+
+    ggplot2::geom_text(
+      ggplot2::aes(
+        y = .data$y_etiquette,
+        label = .data$etiquette
+      ),
+      vjust = -0.5,
+      size = 3,
+      lineheight = 0.9
+    ) +
+
+    ggplot2::scale_fill_manual(
+      values = couleurs_classes,
+      name = "Cumul mensuel",
+      drop = FALSE,
+      guide = ggplot2::guide_legend(order = 1)
+    ) +
+
+    ggplot2::scale_color_manual(
+      values = stats::setNames(
+        c("black", "grey40"),
+        c(lib_moy, lib_dec)
+      ),
+      name = NULL,
+      guide = ggplot2::guide_legend(order = 2)
+    ) +
+
+    ggplot2::scale_alpha_manual(
+      values = c(
+        `TRUE` = 1,
+        `FALSE` = 0.45
+      ),
+      guide = "none"
+    ) +
+
+    ggplot2::scale_x_date(
+      breaks = donnees_graphique$x,
+      labels = function(x) {
+        format(
+          as.Date(x, origin = "1970-01-01") - 14,
+          "%b\n%Y"
+        )
+      }
+    ) +
+
+    ggplot2::scale_y_continuous(
+      expand = ggplot2::expansion(
+        mult = c(0, 0.12)
+      )
+    ) +
+
+    ggplot2::labs(
+      title = "Précipitations mensuelles comparées à la période de référence",
+      subtitle = paste(
+        titre_point,
+        "— Données SIM2 (Météo-France)"
+      ),
+      x = NULL,
+      y = "Précipitations (pluie + neige), mm",
+      caption = paste0(
+        "Écart en % par rapport à la moyenne ",
+        reference_period[1], "-",
+        reference_period[2],
+        " du même mois. ",
+        "Barres pâles : mois incomplet."
+      )
+    ) +
+
+    ggplot2::theme_minimal(base_size = 12) +
+
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(face = "bold"),
+      panel.grid.minor = ggplot2::element_blank(),
+      panel.grid.major.x = ggplot2::element_blank()
+    )
+
+  return(graphique)
+}
+
+```
+
+
+
+
+fusen::inflate(
+  flat_file = "dev/07_hydroclimatologie_vilaine.Rmd",
+  vignette_name = NA
+)
+

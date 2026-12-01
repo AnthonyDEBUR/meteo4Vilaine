@@ -1,0 +1,374 @@
+---
+title: "06_sim2_visualization"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+
+```{r development, include=FALSE}
+library(testthat)
+```
+
+```{r development-load}
+pkgload::load_all(export_all = FALSE)
+```
+
+# plot_sim2_precipitations
+
+```{r function-plot_sim2_precipitations}
+
+#' Plot precipitation series
+#'
+#' @param data Data frame.
+#' @param date_column Name of date column.
+#' @param variable Name of precipitation variable.
+#'
+#' @return ggplot object.
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' p <- plot_sim2_precipitations(
+#'   data,
+#'   variable = "preliq"
+#' )
+#' }
+plot_sim2_precipitations <- function(
+    data,
+    date_column = "date",
+    variable = "preliq"
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = .data[[date_column]],
+      y = .data[[variable]]
+    )
+  ) +
+    ggplot2::geom_col(
+      fill = "#3182bd"
+    ) +
+    ggplot2::theme_bw() +
+    ggplot2::labs(
+      x = NULL,
+      y = "Précipitations (mm)"
+    )
+
+}
+
+```
+
+# plot_sim2_temperature
+
+```{r function-plot_sim2_temperature}
+
+#' Plot temperature series
+#'
+#' @param data Data frame.
+#' @param date_column Date column.
+#' @param variable Temperature variable.
+#'
+#' @return ggplot.
+#' @export
+plot_sim2_temperature <- function(
+    data,
+    date_column = "date",
+    variable = "tmoy"
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = .data[[date_column]],
+      y = .data[[variable]]
+    )
+  ) +
+    ggplot2::geom_line(
+      colour = "#cb181d"
+    ) +
+    ggplot2::theme_bw() +
+    ggplot2::labs(
+      x = NULL,
+      y = "Température (°C)"
+    )
+
+}
+
+```
+
+# compute_rolling_precipitation
+
+```{r function-compute_rolling_precipitation}
+
+#' Compute rolling precipitation
+#'
+#' @param data Data frame.
+#' @param variable Variable name.
+#' @param window Rolling window.
+#'
+#' @return Data frame.
+#' @export
+compute_rolling_precipitation <- function(
+    data,
+    variable = "preliq",
+    window = 30
+) {
+
+  data$rolling_value <- zoo::rollapply(
+    data[[variable]],
+    width = window,
+    FUN = sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data
+
+}
+
+```
+
+# plot_rolling_precipitation
+
+```{r function-plot_rolling_precipitation}
+
+#' Plot rolling precipitation
+#'
+#' @param data Data frame.
+#' @param date_column Date column.
+#' @param value_column Aggregated column.
+#'
+#' @return ggplot.
+#' @export
+plot_rolling_precipitation <- function(
+    data,
+    date_column = "date",
+    value_column = "rolling_value"
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = .data[[date_column]],
+      y = .data[[value_column]]
+    )
+  ) +
+    ggplot2::geom_line(
+      colour = "#2b8cbe"
+    ) +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+# get_sim2_climatology
+
+```{r function-get_sim2_climatology}
+
+#' Compute monthly climatology
+#'
+#' @param data Data frame.
+#' @param variable Variable name.
+#' @param start_year First year.
+#' @param end_year Last year.
+#'
+#' @return Data frame.
+#' @export
+get_sim2_climatology <- function(
+    data,
+    variable,
+    start_year = 1991,
+    end_year = 2020
+) {
+
+  ref <- data[
+    data$annee >= start_year &
+      data$annee <= end_year,
+  ]
+
+  aggregate(
+    ref[[variable]],
+    by = list(
+      mois = ref$mois
+    ),
+    FUN = mean,
+    na.rm = TRUE
+  )
+
+}
+
+```
+
+# plot_sim2_climatology
+
+```{r function-plot_sim2_climatology}
+
+#' Plot monthly climatology
+#'
+#' @param climatology Data frame.
+#'
+#' @return ggplot.
+#' @export
+plot_sim2_climatology <- function(
+    climatology
+) {
+
+  ggplot2::ggplot(
+    climatology,
+    ggplot2::aes(
+      x = mois,
+      y = x
+    )
+  ) +
+    ggplot2::geom_col(
+      fill = "#74c476"
+    ) +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+# plot_sim2_anomaly
+
+```{r function-plot_sim2_anomaly}
+
+#' Plot anomalies
+#'
+#' @param data Data frame.
+#' @param reference Numeric reference.
+#' @param variable Variable.
+#'
+#' @return ggplot.
+#' @export
+plot_sim2_anomaly <- function(
+    data,
+    reference,
+    variable
+) {
+
+  data$anomaly <- data[[variable]] - reference
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = seq_len(nrow(data)),
+      y = anomaly,
+      fill = anomaly > 0
+    )
+  ) +
+    ggplot2::geom_col() +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+# compute_spi
+
+```{r function-compute_spi}
+
+#' Approximate SPI computation
+#'
+#' @param data Data frame.
+#' @param variable Variable.
+#' @param scale Aggregation period.
+#'
+#' @return Data frame.
+#' @export
+compute_spi <- function(
+    data,
+    variable = "preliq",
+    scale = 12
+) {
+
+  cumulated <- zoo::rollapply(
+    data[[variable]],
+    width = scale,
+    FUN = sum,
+    fill = NA,
+    align = "right"
+  )
+
+  data$spi <- as.numeric(
+    scale(cumulated)
+  )
+
+  data
+
+}
+
+```
+
+# plot_spi
+
+```{r function-plot_spi}
+
+#' Plot SPI
+#'
+#' @param data Data frame.
+#'
+#' @return ggplot.
+#' @export
+plot_spi <- function(
+    data
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = seq_len(nrow(data)),
+      y = spi,
+      fill = spi
+    )
+  ) +
+    ggplot2::geom_col() +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+# plot_sim2_vs_water_quality
+
+```{r function-plot_sim2_vs_water_quality}
+
+#' Plot meteorology versus water quality
+#'
+#' @param data Data frame.
+#' @param meteo_variable Meteo variable.
+#' @param quality_variable Quality parameter.
+#'
+#' @return ggplot.
+#' @export
+plot_sim2_vs_water_quality <- function(
+    data,
+    meteo_variable,
+    quality_variable
+) {
+
+  ggplot2::ggplot(
+    data,
+    ggplot2::aes(
+      x = .data[[meteo_variable]],
+      y = .data[[quality_variable]]
+    )
+  ) +
+    ggplot2::geom_point(
+      alpha = 0.7
+    ) +
+    ggplot2::geom_smooth(
+      method = "lm",
+      se = FALSE
+    ) +
+    ggplot2::theme_bw()
+
+}
+
+```
+
+fusen::inflate(flat_file = "dev/06_sim2_visualization.Rmd", vignette_name = NA)
+

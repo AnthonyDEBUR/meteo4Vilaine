@@ -1,0 +1,2341 @@
+---
+title: "flat_plot_current_hydrological_year_map.Rmd empty"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+
+
+# plot_current_hydrological_year_map
+
+Cette fonction définit les caractéristiques de chacune des variables :
+- son nom lisible ;
+- son unité ;
+- son mode d'agrégation (somme ou moyenne) ;
+- les modes de représentation autorisés ;
+- les palettes de couleurs ;
+- les limites fixes éventuelles de l'échelle.
+Elle permettra notamment de centraliser les choix concernant le SWI, les températures et la pluie efficace.
+
+```{r function-.sim2_map_config}
+
+#' Configuration cartographique des variables SIM2
+#'
+#' @description
+#' Retourne les paramètres statistiques et cartographiques
+#' associés à une variable SIM2.
+#'
+#' Cette fonction centralise les caractéristiques des variables
+#' utilisées dans les cartes annuelles et saisonnières :
+#' nom, unité, agrégation temporelle, modes de représentation,
+#' palettes de couleurs et limites éventuelles des échelles.
+#'
+#' @param variable Nom de la variable SIM2.
+#' Valeurs autorisées :
+#' \describe{
+#'   \item{precip}{Précipitations journalières}
+#'   \item{swi_q}{Indice d'humidité des sols}
+#'   \item{t}{Température moyenne journalière}
+#'   \item{tinf_h}{Température minimale journalière}
+#'   \item{tsup_h}{Température maximale journalière}
+#'   \item{etp}{Évapotranspiration potentielle}
+#'   \item{pe}{Pluie efficace}
+#' }
+#'
+#' @param mode_affichage Mode de représentation :
+#' \describe{
+#'   \item{valeur}{Valeur dans l'unité d'origine}
+#'   \item{ecart_pct}{Écart relatif à la normale en pourcentage}
+#'   \item{anomalie}{Écart absolu à la normale, réservé aux températures}
+#' }
+#'
+#' @return
+#' Une liste contenant les paramètres de la variable :
+#' \describe{
+#'   \item{variable}{Nom de la variable}
+#'   \item{nom}{Nom complet}
+#'   \item{unite}{Unité de mesure}
+#'   \item{agregation}{Méthode d'agrégation temporelle}
+#'   \item{modes}{Modes de représentation autorisés}
+#'   \item{palette_valeur}{Palette des valeurs absolues}
+#'   \item{palette_ecart_pct}{Palette des écarts relatifs}
+#'   \item{palette_anomalie}{Palette des anomalies absolues}
+#'   \item{limites_valeur}{Limites fixes éventuelles}
+#' }
+#'
+#' @details
+#' Les variables cumulatives sont agrégées par somme :
+#' precip, etp et pe.
+#'
+#' Les variables instantanées ou indiciaires sont agrégées
+#' par moyenne :
+#' swi_q, t, tinf_h et tsup_h.
+#'
+#' Pour le SWI, l'échelle des valeurs absolues est fixée
+#' entre 0 et 1 afin de permettre les comparaisons
+#' entre différentes périodes et années.
+#'
+#' Les températures disposent de deux représentations
+#' possibles des écarts à la normale :
+#' - ecart_pct : écart relatif en pourcentage ;
+#' - anomalie : écart absolu en degrés Celsius.
+#'
+#' Le mode ecart_pct est interdit pour la variable pe.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' # Configuration des précipitations
+#' .sim2_map_config(
+#'   variable = "precip",
+#'   mode_affichage = "ecart_pct"
+#' )
+#'
+#' # Configuration du SWI
+#' .sim2_map_config(
+#'   variable = "swi_q",
+#'   mode_affichage = "valeur"
+#' )
+#'
+#' # Configuration des anomalies de température
+#' .sim2_map_config(
+#'   variable = "t",
+#'   mode_affichage = "anomalie"
+#' )
+#'
+#' }
+#'
+#' @keywords internal
+.sim2_map_config <- function(
+    variable,
+    mode_affichage = "valeur"
+) {
+  # Toutes les variables météo/hydro présentes dans sim2_normales
+  variables_cumul <- c(
+    "precip", "preliq", "prenei",
+    "ssi", "dli", "evap", "etp", "pe",
+    "drainc", "runc", "ecoulement"
+  )
+
+  variables_moyenne <- c(
+    "t", "tinf_h", "tsup_h",
+    "hu", "q", "ff",
+    "swi_q", "sswi_10j",
+    "wg_racine", "wgi_racine",
+    "resr_neige", "resr_neige6",
+    "hteurneige", "hteurneige6", "hteurneigex",
+    "snow_frac"
+  )
+
+  variables_autorisees <- c(variables_cumul, variables_moyenne)
+
+  if (length(variable) != 1 || is.na(variable) || !variable %in% variables_autorisees) {
+    stop(
+      "Variable inconnue. Variables autorisées : ",
+      paste(variables_autorisees, collapse = ", "),
+      call. = FALSE
+    )
+  }
+
+  modes_autorises <- c("valeur", "ecart_pct", "rapport_pct", "anomalie")
+  if (length(mode_affichage) != 1 || is.na(mode_affichage) || !mode_affichage %in% modes_autorises) {
+    stop(
+      "Mode d'affichage invalide. Modes autorisés : ",
+      paste(modes_autorises, collapse = ", "),
+      call. = FALSE
+    )
+  }
+
+  palette_hydro <- c(
+    "#D73027", "#F46D43", "#FDAE61", "#FEE08B",
+    "#FFFFBF", "#D9EF8B", "#A6D96A", "#66BD63", "#1A9850"
+  )
+
+  palette_temperature <- c(
+    "#2166AC", "#4393C3", "#92C5DE", "#D1E5F0",
+    "#F7F7F7", "#FDDBC7", "#F4A582", "#D6604D", "#B2182B"
+  )
+
+  palette_swi <- c(
+    "#E31A1C", "#F04B32", "#F97945", "#FDB567",
+    "#FEE08B", "#FFFFBF", "#D9EF8B", "#A6D96A",
+    "#66C2A5", "#4DB6B8", "#3288BD", "#2C5AA0"
+  )
+  
+
+  # Écarts (%) des précipitations à la normale : échelle continue et constante
+  # de -100 % à +100 %, identique sur toutes les cartes. Au-delà de ±100 %,
+  # la couleur est saturée. Les quatre couleurs intermédiaires reprennent
+  # celles de plot_precip_mensuelles().
+  echelle_ecart_pct <- list(
+    positions      = c(-100, -50, 0, 50, 100),
+    couleurs       = c("#a6611a", "#dfc27d", "#F5F5F5", "#80cdc1", "#018571"),
+    seuils_legende = c(-100, -50, 0, 50, 100)
+  )
+  
+
+
+  # Métadonnées spécifiques des variables principales
+  meta_specifique <- list(
+    precip      = list(nom = "Précipitations totales", unite = "mm", modes = c("valeur", "rapport_pct", "ecart_pct"), pal = palette_hydro),
+    preliq      = list(nom = "Précipitations liquides", unite = "mm", modes = c("valeur", "rapport_pct", "ecart_pct"), pal = palette_hydro),
+    prenei      = list(nom = "Précipitations solides (neige)", unite = "mm eq. eau", modes = c("valeur", "rapport_pct", "ecart_pct"), pal = palette_hydro),
+    t           = list(nom = "Température moyenne", unite = "°C", modes = c("valeur", "anomalie"), pal = palette_temperature),
+    tinf_h      = list(nom = "Température minimale", unite = "°C", modes = c("valeur", "anomalie"), pal = palette_temperature),
+    tsup_h      = list(nom = "Température maximale", unite = "°C", modes = c("valeur", "anomalie"), pal = palette_temperature),
+    swi_q       = list(nom = "Indice d'humidité des sols (SWI)", unite = "sans dimension", modes = c("valeur", "anomalie", "ecart_pct"), pal = palette_swi),
+    sswi_10j    = list(nom = "Anomalie standardisée SWI 10j", unite = "sans dimension", modes = c("valeur", "anomalie"), pal = palette_hydro),
+    hu          = list(nom = "Humidité relative", unite = "%", modes = c("valeur", "anomalie", "ecart_pct"), pal = palette_hydro),
+    q           = list(nom = "Humidité spécifique", unite = "g/kg", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    ff          = list(nom = "Vitesse du vent", unite = "m/s", modes = c("valeur", "ecart_pct"), pal = palette_temperature),
+    ssi         = list(nom = "Rayonnement solaire incident", unite = "J/cm²", modes = c("valeur", "ecart_pct"), pal = palette_temperature),
+    dli         = list(nom = "Rayonnement atmosphérique incident", unite = "J/cm²", modes = c("valeur", "ecart_pct"), pal = palette_temperature),
+    evap        = list(nom = "Évapotranspiration réelle", unite = "mm", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    etp         = list(nom = "Évapotranspiration potentielle", unite = "mm", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    pe          = list(nom = "Pluie efficace", unite = "mm", modes = c("valeur", "anomalie"), pal = palette_hydro),
+    wg_racine   = list(nom = "Teneur en eau zone racinaire", unite = "m³/m³", modes = c("valeur", "ecart_pct"), pal = palette_swi),
+    wgi_racine  = list(nom = "Fraction gelée zone racinaire", unite = "m³/m³", modes = c("valeur", "anomalie"), pal = palette_temperature),
+    drainc      = list(nom = "Drainage profond", unite = "mm", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    runc        = list(nom = "Ruissellement de surface", unite = "mm", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    ecoulement  = list(nom = "Écoulement fonte nivale", unite = "mm", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    resr_neige  = list(nom = "Stock eau manteau neigeux (SWE)", unite = "mm eq. eau", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    resr_neige6 = list(nom = "Stock eau manteau neigeux 06h", unite = "mm eq. eau", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    hteurneige  = list(nom = "Hauteur moyenne de neige", unite = "m", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    hteurneige6 = list(nom = "Hauteur de neige 06h", unite = "m", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    hteurneigex = list(nom = "Hauteur max de neige", unite = "m", modes = c("valeur", "ecart_pct"), pal = palette_hydro),
+    snow_frac   = list(nom = "Fraction enneigée", unite = "0-1", modes = c("valeur", "anomalie"), pal = palette_hydro)
+  )
+
+  agregation <- if (variable %in% variables_cumul) "sum" else "mean"
+  spec <- meta_specifique[[variable]]
+
+  if (!mode_affichage %in% spec$modes) {
+    stop(
+      "Le mode '", mode_affichage, "' n'est pas autorisé pour '", variable,
+      "'. Modes disponibles : ", paste(spec$modes, collapse = ", "),
+      call. = FALSE
+    )
+  }
+
+  palette <- if (mode_affichage == "valeur") {
+    spec$pal
+  } else if (variable %in% c("precip", "preliq", "prenei") &&
+             mode_affichage %in% c("ecart_pct", "rapport_pct")) {
+    echelle_ecart_pct$couleurs
+  } else if (variable %in% c("t", "tinf_h", "tsup_h", "ff", "ssi", "dli", "wgi_racine")) {
+    palette_temperature
+  } else {
+    palette_hydro
+  }
+
+  titre_echelle <- switch(
+    mode_affichage,
+    valeur = paste0(spec$nom, if (spec$unite == "sans dimension") "" else paste0(" (", spec$unite, ")")),
+    rapport_pct = "Rapport à la normale (%)",
+    ecart_pct = "Écart relatif à la normale (%)",
+    anomalie = paste0("Écart à la normale (", spec$unite, ")")
+  )
+
+    # Bornes, positions de couleurs et seuils de légende partagés par toutes les cartes
+  limites_fixes <- NULL
+  palette_valeurs <- NULL
+  breaks_echelle <- NULL
+
+  if (variable %in% c("precip", "preliq", "prenei") &&
+      mode_affichage %in% c("ecart_pct", "rapport_pct")) {
+
+    decalage <- if (mode_affichage == "rapport_pct") 100 else 0
+
+    limites_fixes <- c(-100, 100) + decalage
+
+    # Positions des couleurs ramenées entre 0 et 1, comme l'exige ggplot2
+    palette_valeurs <- (echelle_ecart_pct$positions + decalage - limites_fixes[1]) /
+      diff(limites_fixes)
+
+    breaks_echelle <- echelle_ecart_pct$seuils_legende + decalage
+  }
+  
+   list(
+    variable = variable,
+    nom = spec$nom,
+    unite = spec$unite,
+    agregation = agregation,
+    modes = spec$modes,
+    mode_affichage = mode_affichage,
+    palette = palette,
+    palette_valeurs = palette_valeurs,
+    breaks_echelle = breaks_echelle,
+    limites_fixes = limites_fixes,
+    titre_echelle = titre_echelle,
+    centre_echelle = switch(
+      mode_affichage,
+      rapport_pct = 100,
+      ecart_pct = 0,
+      anomalie = 0,
+      NULL
+    )
+  )
+}
+
+```
+
+```{r examples-plot_current_hydrological_year_map}
+# Précipitations en écart relatif
+.sim2_map_config("precip", "ecart_pct")
+
+# SWI avec son échelle fixe
+.sim2_map_config("swi_q", "valeur")
+
+# Température moyenne en anomalie absolue
+.sim2_map_config("t", "anomalie")
+
+# PE : doit fonctionner
+.sim2_map_config("pe", "valeur")
+
+
+```
+
+# .sim2_jours_par_mois
+    
+
+```{r function-.sim2_jours_par_mois}
+#' Nombre de jours par mois pour la pondération des moyennes
+#'
+#' Renvoie le nombre de jours de chaque mois, en moyenne sur la chronique de
+#' référence. Le nombre moyen de jours de février tient compte des années
+#' bissextiles de la chronique.
+#'
+#' @param reference_period Vecteur `c(debut, fin)` de la chronique de référence.
+#' @return Vecteur numérique de longueur 12.
+#' @keywords internal
+.sim2_jours_par_mois <- function(reference_period) {
+  annees <- seq.int(reference_period[1], reference_period[2])
+  bissextile <- (annees %% 4 == 0 & annees %% 100 != 0) | annees %% 400 == 0
+  c(31, 28 + mean(bissextile), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+}
+```
+  
+# .sim2_sql_values
+
+```{r function-.sim2_sql_values}
+#' Expression VALUES SQL à partir d'un data.frame d'entiers
+#'
+#' Construit la liste `(a, b), (c, d), ...` utilisée dans une clause
+#' `VALUES` SQL. Les valeurs doivent être des entiers : aucun texte libre
+#' n'est injecté dans la requête.
+#'
+#' @param df data.frame ne contenant que des colonnes entières.
+#' @return Une chaîne de caractères.
+#' @keywords internal
+.sim2_sql_values <- function(df) {
+  paste(
+    apply(as.matrix(df), 1, function(r) {
+      paste0("(", paste(as.integer(r), collapse = ", "), ")")
+    }),
+    collapse = ",\n"
+  )
+}
+```
+
+
+# get_sim2_stats_par_panneau
+    
+```{r function-get_sim2_stats_par_panneau}
+#' Statistiques SIM2 par maille et par panneau
+#'
+#' Une seule requête sur `sim2_quotidien` (année observée) et une seule
+#' sur `sim2_normales`, quel que soit le nombre de panneaux.
+#'
+#' @param panneaux data.frame avec les colonnes `panneau` (identifiant du
+#'   panneau) et `mois` (mois 1 à 12 appartenant au panneau). Un mois ne
+#'   peut appartenir qu'à un seul panneau.
+#' @return data.frame avec lambx, lamby, panneau, observe, normale, ecart_abs,
+#'   ecart_pct, ratio, completude_observe, nb_jours_observes, nb_jours_attendus,
+#'   nb_annees_reference.
+#' @keywords internal
+get_sim2_stats_par_panneau <- function(con,
+                                       sim2_grid,
+                                       date_debut_hydro_year,
+                                       variable = "precip",
+                                       panneaux,
+                                       reference_period = c(1991, 2020),
+                                       min_completeness = 0.80,
+                                       schema = "meteo",
+                                       table = "sim2_quotidien",
+                                       schema_normales = "meteo",
+                                       table_normales = "sim2_normales") {
+
+  # --- 1. Validations ---------------------------------------------------
+  if (!DBI::dbIsValid(con)) {
+    stop("La connexion PostgreSQL n'est pas valide.", call. = FALSE)
+  }
+
+  if (inherits(sim2_grid, "sf")) {
+    sim2_grid <- sf::st_drop_geometry(sim2_grid)
+  }
+  if (!all(c("lambx", "lamby") %in% names(sim2_grid))) {
+    stop("`sim2_grid` doit contenir les colonnes lambx et lamby.", call. = FALSE)
+  }
+  mailles <- unique(data.frame(
+    lambx = as.integer(sim2_grid$lambx),
+    lamby = as.integer(sim2_grid$lamby)
+  ))
+
+  if (!all(c("panneau", "mois") %in% names(panneaux))) {
+    stop("`panneaux` doit contenir les colonnes `panneau` et `mois`.", call. = FALSE)
+  }
+  panneaux <- unique(data.frame(
+    panneau = as.integer(panneaux$panneau),
+    mois = as.integer(panneaux$mois)
+  ))
+  if (anyNA(panneaux) || any(panneaux$mois < 1 | panneaux$mois > 12)) {
+    stop("`panneaux$mois` doit contenir des entiers entre 1 et 12.", call. = FALSE)
+  }
+  if (anyDuplicated(panneaux$mois)) {
+    stop("Un mois ne peut appartenir qu'à un seul panneau.", call. = FALSE)
+  }
+
+  ref <- as.integer(reference_period)
+  if (length(ref) != 2 || anyNA(ref) || ref[1] > ref[2]) {
+    stop("`reference_period` doit être c(debut, fin).", call. = FALSE)
+  }
+
+  debut <- as.Date(date_debut_hydro_year)
+  fin <- seq(debut, by = "1 year", length.out = 2)[2]
+
+  cfg <- .sim2_map_config(variable = variable, mode_affichage = "valeur")
+
+  # --- 2. La chronique de normales existe-t-elle ? ----------------------
+  qi <- function(x) as.character(DBI::dbQuoteIdentifier(con, x))
+  q_daily <- qi(DBI::Id(schema = schema, table = table))
+  q_norm  <- qi(DBI::Id(schema = schema_normales, table = table_normales))
+  col     <- qi(variable)
+
+  disponible <- DBI::dbGetQuery(
+    con,
+    sprintf(
+      "SELECT EXISTS (SELECT 1 FROM %s
+        WHERE periode_debut = $1 AND periode_fin = $2 AND echelle = 'mensuelle') AS ok",
+      q_norm
+    ),
+    params = list(ref[1], ref[2])
+  )$ok
+
+  if (!isTRUE(disponible)) {
+    stop(
+      sprintf(
+        "Aucune normale pour la chronique %d-%d. Lancer update_sim2_normales(con, chroniques = c(%d, %d)).",
+        ref[1], ref[2], ref[1], ref[2]
+      ),
+      call. = FALSE
+    )
+  }
+
+  # --- 3. Requête unique ------------------------------------------------
+  expr_obs <- if (cfg$agregation == "sum") {
+    sprintf("SUM(d.%s)", col)
+  } else {
+    sprintf("AVG(d.%s)", col)
+  }
+
+  expr_norm <- if (cfg$agregation == "sum") {
+    sprintf("SUM(n.%s)", col)
+  } else {
+    sprintf("SUM(n.%s * jm.nb_jours) / SUM(jm.nb_jours)", col)
+  }
+
+  jours <- .sim2_jours_par_mois(ref)
+  v_jours <- paste(sprintf("(%d, %.4f)", 1:12, jours), collapse = ", ")
+
+  sql <- paste0("
+    WITH
+    mailles(lambx, lamby) AS (VALUES\n", .sim2_sql_values(mailles), "),
+    panneaux(panneau, mois) AS (VALUES\n", .sim2_sql_values(panneaux), "),
+    jours_mois(mois, nb_jours) AS (VALUES ", v_jours, "),
+
+    -- Jours attendus par panneau pour l'année hydrologique observée
+    calendrier AS (
+      SELECT p.panneau, COUNT(*)::integer AS nb_jours_attendus
+      FROM generate_series(
+             $1::date,
+             $1::date + INTERVAL '1 year' - INTERVAL '1 day',
+             INTERVAL '1 day'
+           ) AS j(jour)
+      JOIN panneaux p ON p.mois = EXTRACT(MONTH FROM j.jour)::integer
+      GROUP BY p.panneau
+    ),
+
+    -- Valeur observée par maille et par panneau (lecture du quotidien)
+    observe AS (
+      SELECT m.lambx, m.lamby, p.panneau,
+             COUNT(d.", col, ")::integer AS nb_jours_observes,
+             ", expr_obs, " AS valeur_brute
+      FROM ", q_daily, " d
+      JOIN mailles m
+        ON m.lambx = d.lambx AND m.lamby = d.lamby
+      JOIN panneaux p
+        ON p.mois = EXTRACT(MONTH FROM d.date)::integer
+      WHERE d.date >= $1::date
+        AND d.date <  $1::date + INTERVAL '1 year'
+      GROUP BY m.lambx, m.lamby, p.panneau
+    ),
+
+    -- Normale par maille et par panneau (lecture de la table précalculée)
+    normales AS (
+      SELECT n.lambx, n.lamby, p.panneau,
+             ", expr_norm, " AS normale,
+             MIN(n.nb_annees)::integer AS nb_annees_reference
+      FROM ", q_norm, " n
+      JOIN mailles m
+        ON m.lambx = n.lambx AND m.lamby = n.lamby
+      JOIN panneaux p
+        ON p.mois = n.periode_num
+      JOIN jours_mois jm
+        ON jm.mois = p.mois
+      WHERE n.periode_debut = $2
+        AND n.periode_fin   = $3
+        AND n.echelle = 'mensuelle'
+      GROUP BY n.lambx, n.lamby, p.panneau
+      HAVING COUNT(n.", col, ") = COUNT(*)   -- tous les mois du panneau sont renseignés
+    )
+
+    SELECT o.lambx, o.lamby, o.panneau,
+           o.nb_jours_observes,
+           c.nb_jours_attendus,
+           o.nb_jours_observes::numeric / NULLIF(c.nb_jours_attendus, 0) AS completude_observe,
+           CASE
+             WHEN o.nb_jours_observes::numeric / NULLIF(c.nb_jours_attendus, 0) >= $4::numeric
+             THEN o.valeur_brute
+           END AS observe,
+           n.normale,
+           n.nb_annees_reference
+    FROM observe o
+    JOIN calendrier c
+      ON c.panneau = o.panneau
+    LEFT JOIN normales n
+      ON n.lambx = o.lambx AND n.lamby = o.lamby AND n.panneau = o.panneau
+    ORDER BY o.lambx, o.lamby, o.panneau
+  ")
+
+  res <- DBI::dbGetQuery(
+    con,
+    sql,
+    params = list(debut, ref[1], ref[2], as.numeric(min_completeness))
+  )
+
+  # --- 4. Écarts calculés en R (trivial, évite le SQL verbeux) ----------
+  res$lambx  <- as.integer(res$lambx)
+  res$lamby  <- as.integer(res$lamby)
+  res$panneau <- as.integer(res$panneau)
+
+  norm_ok <- !is.na(res$normale) & res$normale != 0
+  res$ecart_abs <- res$observe - res$normale
+  res$ecart_pct <- ifelse(norm_ok, 100 * res$ecart_abs / res$normale, NA_real_)
+  res$ratio     <- ifelse(norm_ok, 100 * res$observe / res$normale, NA_real_)
+
+  res
+}
+```
+  
+```{r example-get_sim2_stats_par_panneau}
+get_sim2_stats_par_panneau()
+```
+  
+```{r tests-get_sim2_stats_par_panneau}
+test_that("get_sim2_stats_par_panneau works", {
+  expect_true(inherits(get_sim2_stats_par_panneau, "function")) 
+})
+```
+  
+
+
+
+
+# plot_sim2_normale_anomaly_map
+    
+
+```{r function-plot_sim2_normale_anomaly_map}
+#' Créer une carte d'écart à la normale SIM2 avec cours d'eau et emprise du territoire
+#'
+#' @param con Connexion DBI à la base PostgreSQL.
+#' @param sim2_grid Objet `sf` contenant les mailles SIM2 (`lambx`, `lamby`, `geom`).
+#' @param territoire Objet `sf` polygonal définissant le territoire et l'emprise.
+#' @param date_debut_hydro_year Date de début de l'année hydrologique (`Date`).
+#' @param variable Variable SIM2 présente dans `sim2_normales`.
+#' @param mode_ecart Mode de représentation de la valeur cartographiée. Valeurs possibles :
+#'   \describe{
+#'     \item{`"valeur"`}{Valeur observée, dans l'unité de la variable (par exemple des mm pour les précipitations).}
+#'     \item{`"rapport_pct"`}{Rapport à la normale, en pourcentage : `100 * observe / normale`. 100 correspond à la normale.}
+#'     \item{`"ecart_pct"`}{Écart relatif à la normale, en pourcentage : `100 * (observe - normale) / normale`. 0 correspond à la normale.}
+#'     \item{`"anomalie"`}{Écart absolu à la normale, dans l'unité de la variable : `observe - normale`.}
+#'   }
+#'   Les modes autorisés dépendent de la variable (voir `.sim2_map_config()`).
+#'   Pour les précipitations (`precip`, `preliq`, `prenei`), le défaut est `"rapport_pct"`.
+#'   Pour les températures (`t`, `tinf_h`, `tsup_h`), le défaut est `"anomalie"`.
+#'   Pour les autres variables, le défaut est `"ecart_pct"` si disponible, sinon `"anomalie"`.
+#'   `NULL` (par défaut) applique ces défauts. L'échelle des couleurs est centrée sur
+#'   la normale (100 pour `"rapport_pct"`, 0 pour les écarts) lorsque `symetrique = TRUE`.
+#' @param reference_period Vecteur de deux années (`c(1991, 2020)` par défaut).
+#' @param mois Vecteur d'entiers `1:12` (`NULL` = tous les mois).
+#' @param min_completeness Seuil minimal de complétude (`0.80` par défaut).
+#' @param decouper_territoire Logique (`TRUE` par défaut) : si `TRUE`, découpe les
+#'   mailles SIM2 et les cours d'eau selon le territoire (avec buffer optionnel) ;
+#'   si `FALSE`, filtre uniquement les mailles intersectant le territoire.
+#' @param buffer_cours_eau Distance en mètres autour du territoire pour charger/garder
+#'   les cours d'eau (`2000` m par défaut).
+#' @param buffer_emprise Marge en mètres autour du territoire pour l'emprise (`1000` m par défaut).
+#' @param cours_eau Objet `sf` optionnel des cours d'eau. Si `NULL`, chargement depuis
+#'   `r400_cours_deau.ice_vilaine_troncons_strahler`.
+#' @param strahler_min Ordre de Strahler minimal (`2` par défaut).
+#' @param couleur_cours_eau Couleur des cours d'eau (`"black"` par défaut).
+#' @param taille_cours_eau Épaisseur des cours d'eau (`0.3` par défaut).
+#' @param cellsize Taille des mailles en mètres (`8000` par défaut).
+#' @param titre Titre optionnel (`NULL` = généré automatiquement).
+#' @param sous_titre Sous-titre optionnel (`NULL` = généré automatiquement).
+#' @param afficher_labels Logique (`NULL` = automatique si <= 20 mailles).
+#' @param symetrique Logique (`TRUE` par défaut) : centre l'échelle divergente autour de la référence.
+#'
+#' @return Un objet `ggplot`.
+#' @export
+plot_sim2_normale_anomaly_map <- function(
+    con,
+    sim2_grid,
+    territoire,
+    date_debut_hydro_year,
+    variable = "precip",
+    mode_ecart = NULL,
+    reference_period = c(1991, 2020),
+    mois = NULL,
+    min_completeness = 0.80,
+    decouper_territoire = TRUE,
+    buffer_cours_eau = 2000,
+    buffer_emprise = 1000,
+    cours_eau = NULL,
+    strahler_min = 2,
+    couleur_cours_eau = "black",
+    taille_cours_eau = 0.3,
+    cellsize = 8000,
+    titre = NULL,
+    sous_titre = NULL,
+    afficher_labels = NULL,
+    symetrique = TRUE
+) {
+  # --------------------------------------------------
+  # 1. Validations de base
+  # --------------------------------------------------
+  if (!inherits(sim2_grid, "sf") || nrow(sim2_grid) == 0) {
+    stop("`sim2_grid` doit être un objet sf non vide.", call. = FALSE)
+  }
+  if (!inherits(territoire, "sf") || nrow(territoire) == 0 || is.na(sf::st_crs(territoire))) {
+    stop("`territoire` doit être un objet sf non vide avec un CRS valide.", call. = FALSE)
+  }
+
+  date_debut_hydro_year <- as.Date(date_debut_hydro_year)
+  if (length(date_debut_hydro_year) != 1 || is.na(date_debut_hydro_year)) {
+    stop("`date_debut_hydro_year` doit être une date valide.", call. = FALSE)
+  }
+
+  date_fin_hydro_year <- seq(date_debut_hydro_year, by = "12 months", length.out = 2)[2]
+
+  if (is.null(mois)) {
+    mois_filtre <- 1:12
+  } else {
+    if (!is.numeric(mois) || length(mois) == 0 || anyNA(mois) ||
+        any(mois != as.integer(mois)) || any(mois < 1 | mois > 12) || anyDuplicated(mois)) {
+      stop("`mois` doit être NULL ou un vecteur d'entiers uniques entre 1 et 12.", call. = FALSE)
+    }
+    mois_filtre <- sort(as.integer(mois))
+  }
+
+  crs_cible <- sf::st_crs(sim2_grid)
+  territoire_proj <- sf::st_make_valid(sf::st_transform(territoire, crs_cible))
+
+  # --------------------------------------------------
+  # 2. Grille polygonale & sélection sur le territoire
+  # --------------------------------------------------
+  types_geom <- unique(as.character(sf::st_geometry_type(sim2_grid)))
+  if (all(types_geom == "POINT")) {
+    sim2_grid <- sim2_points_to_grid(
+      points = sim2_grid,
+      cellsize = cellsize,
+      crs_grid = 27572
+    )
+  }
+
+  idx_inter <- lengths(sf::st_intersects(sim2_grid, territoire_proj)) > 0
+  grid_territoire <- sim2_grid[idx_inter, , drop = FALSE]
+
+  if (nrow(grid_territoire) == 0) {
+    stop("Aucune maille SIM2 n'intersecte le territoire.", call. = FALSE)
+  }
+
+  # --------------------------------------------------
+  # 3. Statistiques (une requête, panneau unique)
+  # --------------------------------------------------
+  if (is.null(mode_ecart)) {
+    mode_ecart <- if (variable %in% c("t", "tinf_h", "tsup_h")) {
+      "anomalie"
+    } else if (variable %in% c("precip", "preliq", "prenei")) {
+      "rapport_pct"
+    } else {
+      cfg_test <- .sim2_map_config(variable = variable, mode_affichage = "valeur")
+      if ("ecart_pct" %in% cfg_test$modes) "ecart_pct" else "anomalie"
+    }
+  }
+
+  cfg <- .sim2_map_config(variable = variable, mode_affichage = mode_ecart)
+
+  stats <- get_sim2_stats_par_panneau(
+    con = con,
+    sim2_grid = grid_territoire,
+    date_debut_hydro_year = date_debut_hydro_year,
+    variable = variable,
+    panneaux = data.frame(panneau = 1L, mois = mois_filtre),
+    reference_period = reference_period,
+    min_completeness = min_completeness
+  )
+
+  stats$valeur_carto <- switch(
+    mode_ecart,
+    valeur      = stats$observe,
+    rapport_pct = stats$ratio,
+    ecart_pct   = stats$ecart_pct,
+    anomalie    = stats$ecart_abs
+  )
+
+    donnees_sf <- dplyr::left_join(
+    grid_territoire,
+    stats[, c("lambx", "lamby", "valeur_carto"), drop = FALSE],
+    by = c("lambx", "lamby")
+  )
+  donnees_sf <- donnees_sf[!is.na(donnees_sf$valeur_carto) & is.finite(donnees_sf$valeur_carto), , drop = FALSE]
+
+  # Découpage géométrique sur le territoire si demandé
+  if (isTRUE(decouper_territoire) && nrow(donnees_sf) > 0) {
+    sf::sf_use_s2(FALSE)
+    donnees_sf <- suppressWarnings(
+      sf::st_make_valid(
+        sf::st_intersection(sf::st_make_valid(donnees_sf), sf::st_union(territoire_proj))
+      )
+    )
+    donnees_sf <- donnees_sf[
+      as.character(sf::st_geometry_type(donnees_sf)) %in% c("POLYGON", "MULTIPOLYGON"),
+      ,
+      drop = FALSE
+    ]
+  }
+  
+  # --------------------------------------------------
+  # 4. Cours d'eau (cache, puis découpage sur le territoire)
+  # --------------------------------------------------
+  territoire_2154 <- sf::st_transform(territoire_proj, 2154)
+  buffer_2154 <- sf::st_buffer(sf::st_union(territoire_2154), dist = buffer_cours_eau)
+  buffer_cible <- sf::st_transform(buffer_2154, crs_cible)
+
+  cours_eau <- .sim2_preparer_cours_eau(
+    cours_eau = if (is.null(cours_eau)) .sim2_cours_eau_cache(con, strahler_min) else cours_eau,
+    territoire_proj = territoire_proj,
+    crs_cible = crs_cible,
+    buffer_cible = buffer_cible,
+    decouper_territoire = decouper_territoire
+  )
+  # --------------------------------------------------
+  # 5. Emprise, échelle et libellés
+  # --------------------------------------------------
+  bbox_metric <- sf::st_bbox(sf::st_buffer(sf::st_union(territoire_2154), dist = buffer_emprise))
+  bbox <- sf::st_bbox(sf::st_transform(sf::st_as_sfc(bbox_metric), crs_cible))
+
+  centre <- cfg$centre_echelle
+  vals <- donnees_sf$valeur_carto
+    # Échelle fixe pour les précipitations (-100 % à +100 %), sinon symétrique
+  limites <- cfg$limites_fixes
+  if (is.null(limites) && length(vals) > 0 && isTRUE(symetrique) && !is.null(centre)) {
+    max_ecart <- max(abs(vals - centre), na.rm = TRUE)
+    if (is.finite(max_ecart) && max_ecart > 0) {
+      limites <- c(centre - max_ecart, centre + max_ecart)
+    }
+  } else if (is.null(limites) && length(vals) > 0 && !is.null(cfg$limites_valeur) && mode_ecart == "valeur") {
+    limites <- cfg$limites_valeur
+  }
+
+  if (is.null(afficher_labels)) {
+    afficher_labels <- nrow(donnees_sf) <= 20
+  }
+
+  if (is.null(titre)) {
+    titre <- paste0(cfg$nom, " — ", cfg$titre_echelle)
+  }
+
+   if (is.null(sous_titre)) {
+    annee_complete <- length(mois_filtre) == 12L
+
+    sous_titre <- paste0(
+      "Période : ", format(date_debut_hydro_year, "%d/%m/%Y"),
+      " au ", format(date_fin_hydro_year - 1, "%d/%m/%Y"),
+      if (!annee_complete) {
+        paste0(" | Mois : ", paste(.sim2_nom_mois(mois_filtre), collapse = ", "))
+      } else {
+        ""
+      },
+      " | Normale : ", reference_period[1], "-", reference_period[2]
+    )
+  }
+
+  # --------------------------------------------------
+  # 6. Construction du graphique ggplot2
+  # --------------------------------------------------
+  p <- ggplot2::ggplot() +
+    ggplot2::geom_sf(
+      data = donnees_sf,
+      ggplot2::aes(fill = .data$valeur_carto),
+      colour = "grey60",
+      linewidth = 0.1
+    )
+
+  if (!is.null(limites)) {
+       p <- p + ggplot2::scale_fill_gradientn(
+      colours = cfg$palette,
+      values = cfg$palette_valeurs,
+      limits = limites,
+      breaks = cfg$breaks_echelle,
+      oob = function(x, range, only.finite = TRUE) {
+        pmin(pmax(x, range[1]), range[2])
+      },
+      name = cfg$titre_echelle,
+      na.value = "grey85"
+    )
+  } else {
+    p <- p + ggplot2::scale_fill_gradientn(
+      colours = cfg$palette,
+      name = cfg$titre_echelle,
+      na.value = "grey85"
+    )
+  }
+
+  if (!is.null(cours_eau) && inherits(cours_eau, "sf") && nrow(cours_eau) > 0) {
+    p <- p + ggplot2::geom_sf(
+      data = cours_eau,
+      colour = couleur_cours_eau,
+      linewidth = taille_cours_eau
+    )
+  }
+
+  p <- p +
+    ggplot2::geom_sf(
+      data = territoire_proj,
+      fill = NA,
+      colour = "black",
+      linewidth = 0.8
+    ) +
+    ggplot2::coord_sf(
+      xlim = c(bbox["xmin"], bbox["xmax"]),
+      ylim = c(bbox["ymin"], bbox["ymax"]),
+      datum = NA
+    ) +
+    ggplot2::labs(
+      title = titre,
+      subtitle = sous_titre,
+      caption = "Source : Météo-France SIM2"
+    ) +
+    ggplot2::theme_bw() +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(face = "bold"),
+      legend.position = "right",
+      axis.text = ggplot2::element_blank(),
+      axis.ticks = ggplot2::element_blank(),
+      axis.title = ggplot2::element_blank(),
+      panel.grid = ggplot2::element_blank()
+    )
+
+  if (isTRUE(afficher_labels) && nrow(donnees_sf) > 0) {
+    centres <- suppressWarnings(sf::st_point_on_surface(donnees_sf))
+    unite_lbl <- if (mode_ecart %in% c("rapport_pct", "ecart_pct")) "%" else if (cfg$unite == "sans dimension") "" else paste0(" ", cfg$unite)
+    centres$label <- ifelse(
+      is.na(centres$valeur_carto),
+      NA_character_,
+      paste0(round(centres$valeur_carto, 1), unite_lbl)
+    )
+    p <- p + ggplot2::geom_sf_text(
+      data = centres,
+      ggplot2::aes(label = .data$label),
+      size = 3
+    )
+  }
+
+  p
+}
+```
+  
+# plot_sim2_multipanel_map
+
+```{r function-plot_sim2_multipanel_map}
+#' Créer une carte multipanneaux (mensuelle ou trimestrielle) des écarts à la normale SIM2
+#'
+#' @description
+#' Génère une figure `ggplot2` multipanneaux (`facet_wrap`) permettant de comparer
+#' un ou plusieurs mois ou un ou plusieurs trimestres calendaires sur une année
+#' hydrologique donnée, avec découpage optionnel sur le territoire et superposition
+#' des cours d'eau.
+#'
+#' @param con Connexion DBI à la base PostgreSQL.
+#' @param sim2_grid Objet `sf` contenant les mailles SIM2 (`lambx`, `lamby`, `geom`).
+#' @param territoire Objet `sf` polygonal délimitant le territoire et l'emprise.
+#' @param date_debut_hydro_year Date de début de l'année hydrologique (`Date`).
+#' @param variable Nom de la variable SIM2 présente dans `sim2_normales`.
+#' @param echelle Échelle temporelle des panneaux : `"mensuelle"` ou `"trimestrielle"`.
+#' @param periodes Vecteur d'entiers indiquant les périodes à afficher :
+#'   - Si `echelle = "mensuelle"` : entiers dans `1:12` (par défaut `1:12`, ordonnés selon l'année hydrologique).
+#'   - Si `echelle = "trimestrielle"` : entiers dans `1:4` (`1` = Jan-Mar, `2` = Avr-Juin, `3` = Juil-Sep, `4` = Oct-Déc ; par défaut `1:4`).
+#' @param mode_ecart Mode de représentation de la valeur cartographiée, identique à celui de
+#'   [plot_sim2_normale_anomaly_map()] :
+#'   \describe{
+#'     \item{`"valeur"`}{Valeur observée (cumul ou moyenne selon la variable), dans l'unité de la variable : par exemple des mm pour `precip`.}
+#'     \item{`"rapport_pct"`}{Rapport à la normale, en pourcentage : `100 * observe / normale`.}
+#'     \item{`"ecart_pct"`}{Écart relatif à la normale, en pourcentage : `100 * (observe - normale) / normale`.}
+#'     \item{`"anomalie"`}{Écart absolu à la normale : `observe - normale`, dans l'unité de la variable.}
+#'   }
+#'   `NULL` (par défaut) applique le mode automatique selon la variable. Le mode est le même
+#'   pour tous les panneaux, de sorte que les couleurs restent comparables d'un panneau à l'autre.
+#'   Pour afficher les cumuls de précipitations saisonniers en millimètres, utiliser
+#'   `mode_ecart = "valeur"`.
+#' @param reference_period Vecteur de deux années (`c(1991, 2020)` par défaut).
+#' @param min_completeness Seuil minimal de complétude (`0.80` par défaut).
+#' @param decouper_territoire Logique (`TRUE` par défaut) : découpe les mailles SIM2 et les
+#'   cours d'eau selon l'emprise du territoire.
+#' @param buffer_cours_eau Distance en mètres autour du territoire pour filtrer/découper
+#'   les cours d'eau (`2000` m par défaut).
+#' @param buffer_emprise Marge en mètres autour du territoire pour le cadrage (`1000` m par défaut).
+#' @param cours_eau Objet `sf` optionnel des cours d'eau. Si `NULL`, chargement automatique depuis
+#'   `r400_cours_deau.ice_vilaine_troncons_strahler`.
+#' @param strahler_min Ordre de Strahler minimal des cours d'eau (`2` par défaut).
+#' @param couleur_cours_eau Couleur des cours d'eau (`"black"` par défaut).
+#' @param taille_cours_eau Épaisseur des cours d'eau (`0.25` par défaut).
+#' @param cellsize Taille des mailles en mètres (`8000` par défaut).
+#' @param titre Titre optionnel (`NULL` = généré automatiquement).
+#' @param sous_titre Sous-titre optionnel (`NULL` = généré automatiquement).
+#' @param ncol Nombre de colonnes de la grille multipanneaux (`NULL` = automatique).
+#' @param symetrique Logique (`TRUE` par défaut) : centre l'échelle divergente autour de la référence.
+#'
+#' @return Un objet `ggplot` avec panneaux (`facet_wrap`).
+#' @export
+plot_sim2_multipanel_map <- function(
+    con,
+    sim2_grid,
+    territoire,
+    date_debut_hydro_year,
+    variable = "precip",
+    echelle = c("mensuelle", "trimestrielle"),
+    periodes = NULL,
+    mode_ecart = NULL,
+    reference_period = c(1991, 2020),
+    min_completeness = 0.80,
+    decouper_territoire = TRUE,
+    buffer_cours_eau = 2000,
+    buffer_emprise = 1000,
+    cours_eau = NULL,
+    strahler_min = 2,
+    couleur_cours_eau = "black",
+    taille_cours_eau = 0.25,
+    cellsize = 8000,
+    titre = NULL,
+    sous_titre = NULL,
+    ncol = NULL,
+    symetrique = TRUE
+) {
+  # --------------------------------------------------
+  # 1. Validations de base
+  # --------------------------------------------------
+  if (!inherits(sim2_grid, "sf") || nrow(sim2_grid) == 0) {
+    stop("`sim2_grid` doit être un objet sf non vide.", call. = FALSE)
+  }
+  if (!inherits(territoire, "sf") || nrow(territoire) == 0 || is.na(sf::st_crs(territoire))) {
+    stop("`territoire` doit être un objet sf non vide avec un CRS valide.", call. = FALSE)
+  }
+
+  echelle <- match.arg(echelle)
+
+  date_debut_hydro_year <- as.Date(date_debut_hydro_year)
+  if (length(date_debut_hydro_year) != 1 || is.na(date_debut_hydro_year)) {
+    stop("`date_debut_hydro_year` doit être une date valide.", call. = FALSE)
+  }
+
+  crs_cible <- sf::st_crs(sim2_grid)
+  territoire_proj <- sf::st_make_valid(sf::st_transform(territoire, crs_cible))
+
+  # --------------------------------------------------
+  # 2. Grille polygonale & sélection sur le territoire
+  # --------------------------------------------------
+  types_geom <- unique(as.character(sf::st_geometry_type(sim2_grid)))
+  if (all(types_geom == "POINT")) {
+    sim2_grid <- sim2_points_to_grid(
+      points = sim2_grid,
+      cellsize = cellsize,
+      crs_grid = 27572
+    )
+  }
+
+  idx_inter <- lengths(sf::st_intersects(sim2_grid, territoire_proj)) > 0
+  grid_territoire <- sim2_grid[idx_inter, , drop = FALSE]
+
+  if (nrow(grid_territoire) == 0) {
+    stop("Aucune maille SIM2 n'intersecte le territoire.", call. = FALSE)
+  }
+
+  # Découpage géométrique de la grille de base une seule fois avant duplication par panneau
+  if (isTRUE(decouper_territoire)) {
+    sf::sf_use_s2(FALSE)
+    grid_decoupe <- suppressWarnings(
+      sf::st_make_valid(
+        sf::st_intersection(sf::st_make_valid(grid_territoire), sf::st_union(territoire_proj))
+      )
+    )
+    grid_decoupe <- grid_decoupe[
+      as.character(sf::st_geometry_type(grid_decoupe)) %in% c("POLYGON", "MULTIPOLYGON"),
+      ,
+      drop = FALSE
+    ]
+  } else {
+    grid_decoupe <- grid_territoire
+  }
+
+  # --------------------------------------------------
+  # 3. Définition chronologique des périodes à partir de date_debut_hydro_year
+  # --------------------------------------------------
+  dates_12_mois <- seq(date_debut_hydro_year, by = "1 month", length.out = 12)
+  ordre_chrono_mois <- as.integer(format(dates_12_mois, "%m"))
+  ordre_chrono_saison <- unique(.sim2_saison_de_mois(ordre_chrono_mois))
+
+  if (echelle == "mensuelle") {
+    if (is.null(periodes)) {
+      periodes <- ordre_chrono_mois
+    } else {
+      if (!is.numeric(periodes) || anyNA(periodes) || any(!periodes %in% 1:12)) {
+        stop("Pour `echelle = 'mensuelle'`, `periodes` doit contenir des entiers entre 1 et 12.", call. = FALSE)
+      }
+      periodes <- unique(as.integer(periodes))
+      periodes <- periodes[order(match(periodes, ordre_chrono_mois))]
+    }
+  } else {
+    if (is.null(periodes)) {
+      periodes <- ordre_chrono_saison
+    } else {
+      if (!is.numeric(periodes) || anyNA(periodes) || any(!periodes %in% 1:4)) {
+        stop("Pour `echelle = 'trimestrielle'`, `periodes` doit contenir des entiers entre 1 (Hiver) et 4 (Automne).", call. = FALSE)
+      }
+      periodes <- unique(as.integer(periodes))
+      periodes <- periodes[order(match(periodes, ordre_chrono_saison))]
+    }
+  }
+  
+   # --------------------------------------------------
+  # 4. Choix automatique du mode d'écart (inchangé)
+  # --------------------------------------------------
+  if (is.null(mode_ecart)) {
+    mode_ecart <- if (variable %in% c("t", "tinf_h", "tsup_h")) {
+      "anomalie"
+    } else if (variable %in% c("precip", "preliq", "prenei")) {
+      "rapport_pct"
+    } else {
+      cfg_test <- .sim2_map_config(variable = variable, mode_affichage = "valeur")
+      if ("ecart_pct" %in% cfg_test$modes) "ecart_pct" else "anomalie"
+    }
+  }
+
+  cfg <- .sim2_map_config(variable = variable, mode_affichage = mode_ecart)
+
+  # --------------------------------------------------
+  # 5. Un seul appel pour tous les panneaux
+  # --------------------------------------------------
+  panneaux <- do.call(rbind, lapply(periodes, function(p_id) {
+    mois_p <- if (echelle == "mensuelle") p_id else .sim2_mois_de_saison(p_id)
+    data.frame(panneau = as.integer(p_id), mois = as.integer(mois_p))
+  }))
+
+  stats_all <- get_sim2_stats_par_panneau(
+    con = con,
+    sim2_grid = grid_territoire,
+    date_debut_hydro_year = date_debut_hydro_year,
+    variable = variable,
+    panneaux = panneaux,
+    reference_period = reference_period,
+    min_completeness = min_completeness
+  )
+
+  stats_all$valeur_carto <- switch(
+    mode_ecart,
+    valeur      = stats_all$observe,
+    rapport_pct = stats_all$ratio,
+    ecart_pct   = stats_all$ecart_pct,
+    anomalie    = stats_all$ecart_abs
+  )
+
+  libelle_panneau <- function(ids) {
+    if (echelle == "mensuelle") .sim2_nom_mois(ids) else .sim2_nom_saison(ids)
+  }
+
+  stats_all$panneau <- factor(
+    libelle_panneau(stats_all$panneau),
+    levels = libelle_panneau(periodes)
+  )
+
+  stats_all <- stats_all[, c("lambx", "lamby", "panneau", "valeur_carto"), drop = FALSE]
+
+  donnees_sf <- dplyr::inner_join(
+    grid_decoupe,
+    stats_all,
+    by = c("lambx", "lamby")
+  )
+
+    # --------------------------------------------------
+  # 5 bis. Cours d'eau & emprise du territoire
+  # --------------------------------------------------
+
+  territoire_2154 <- sf::st_transform(territoire_proj, 2154)
+  buffer_2154 <- sf::st_buffer(sf::st_union(territoire_2154), dist = buffer_cours_eau)
+  buffer_cible <- sf::st_transform(buffer_2154, crs_cible)
+
+  cours_eau <- .sim2_preparer_cours_eau(
+    cours_eau = if (is.null(cours_eau)) .sim2_cours_eau_cache(con, strahler_min) else cours_eau,
+    territoire_proj = territoire_proj,
+    crs_cible = crs_cible,
+    buffer_cible = buffer_cible,
+    decouper_territoire = decouper_territoire
+  )
+
+  bbox_metric <- sf::st_bbox(sf::st_buffer(sf::st_union(territoire_2154), dist = buffer_emprise))
+  bbox <- sf::st_bbox(sf::st_transform(sf::st_as_sfc(bbox_metric), crs_cible))
+
+  if (!is.null(cours_eau) && inherits(cours_eau, "sf") && nrow(cours_eau) > 0) {
+    cours_eau <- sf::st_transform(cours_eau, crs_cible)
+    cours_eau <- cours_eau[lengths(sf::st_intersects(cours_eau, buffer_cible)) > 0, , drop = FALSE]
+    if (isTRUE(decouper_territoire) && nrow(cours_eau) > 0) {
+      sf::sf_use_s2(FALSE)
+      cours_eau <- suppressWarnings(sf::st_intersection(sf::st_make_valid(cours_eau), buffer_cible))
+    }
+  }
+
+  bbox_metric <- sf::st_bbox(sf::st_buffer(sf::st_union(territoire_2154), dist = buffer_emprise))
+  bbox <- sf::st_bbox(sf::st_transform(sf::st_as_sfc(bbox_metric), crs_cible))
+  
+  # --------------------------------------------------
+  # 6. Échelle divergente commune et construction ggplot2
+  # --------------------------------------------------
+  centre <- cfg$centre_echelle
+  vals <- donnees_sf$valeur_carto
+   # Échelle fixe pour les précipitations (-100 % à +100 %), sinon symétrique
+  limites <- cfg$limites_fixes
+  if (is.null(limites) && length(vals) > 0 && isTRUE(symetrique) && !is.null(centre)) {
+    max_ecart <- max(abs(vals - centre), na.rm = TRUE)
+    if (is.finite(max_ecart) && max_ecart > 0) {
+      limites <- c(centre - max_ecart, centre + max_ecart)
+    }
+  } else if (is.null(limites) && length(vals) > 0 && !is.null(cfg$limites_valeur) && mode_ecart == "valeur") {
+    limites <- cfg$limites_valeur
+  }
+
+  if (is.null(ncol)) {
+    n_p <- length(periodes)
+    ncol <- if (n_p <= 3) n_p else if (n_p == 4) 2L else 4L
+  }
+
+  if (is.null(titre)) {
+    titre <- paste0(cfg$nom, " — ", cfg$titre_echelle)
+  }
+
+  if (is.null(sous_titre)) {
+    date_fin <- seq(date_debut_hydro_year, by = "12 months", length.out = 2)[2] - 1
+    sous_titre <- sprintf(
+      "Période : %s au %s | Référence : %d-%d",
+      format(date_debut_hydro_year, "%d/%m/%Y"),
+      format(date_fin, "%d/%m/%Y"),
+      reference_period[1],
+      reference_period[2]
+    )
+  }
+
+  p <- ggplot2::ggplot() +
+    ggplot2::geom_sf(
+      data = donnees_sf,
+      ggplot2::aes(fill = .data$valeur_carto),
+      colour = "grey60",
+      linewidth = 0.08
+    )
+
+  if (!is.null(limites)) {
+       p <- p + ggplot2::scale_fill_gradientn(
+      colours = cfg$palette,
+      values = cfg$palette_valeurs,
+      limits = limites,
+      breaks = cfg$breaks_echelle,
+      oob = function(x, range, only.finite = TRUE) {
+        pmin(pmax(x, range[1]), range[2])
+      },
+      name = cfg$titre_echelle,
+      na.value = "grey85"
+    )
+  } else {
+    p <- p + ggplot2::scale_fill_gradientn(
+      colours = cfg$palette,
+      name = cfg$titre_echelle,
+      na.value = "grey85"
+    )
+  }
+
+  if (!is.null(cours_eau) && inherits(cours_eau, "sf") && nrow(cours_eau) > 0) {
+    p <- p + ggplot2::geom_sf(
+      data = cours_eau,
+      colour = couleur_cours_eau,
+      linewidth = taille_cours_eau
+    )
+  }
+
+  p +
+    ggplot2::geom_sf(
+      data = territoire_proj,
+      fill = NA,
+      colour = "black",
+      linewidth = 0.6
+    ) +
+    ggplot2::coord_sf(
+      xlim = c(bbox["xmin"], bbox["xmax"]),
+      ylim = c(bbox["ymin"], bbox["ymax"]),
+      datum = NA
+    ) +
+    ggplot2::facet_wrap(~ panneau, ncol = ncol) +
+    ggplot2::labs(
+      title = titre,
+      subtitle = sous_titre,
+      caption = "Source : Météo-France SIM2"
+    ) +
+    ggplot2::theme_bw() +
+    ggplot2::theme_bw() +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(face = "bold"),
+      strip.text = ggplot2::element_text(face = "bold", size = 10),
+      strip.background = ggplot2::element_rect(fill = "grey95", colour = "grey80"),
+      legend.position = "right",
+      axis.text = ggplot2::element_blank(),
+      axis.ticks = ggplot2::element_blank(),
+      axis.title = ggplot2::element_blank(),
+      panel.grid = ggplot2::element_blank()
+    )
+}
+```
+  
+# .sim2_cours_eau_cache  
+  
+```{r function-.sim2_cours_eau_cache}
+#' Cache de session pour les cours d'eau
+#'
+#' Lit une seule fois les tronçons de cours d'eau depuis la base, filtrés
+#' selon l'ordre de Strahler minimal, et les conserve pour la session.
+#'
+#' @param con Connexion DBI active vers PostgreSQL.
+#' @param strahler_min Ordre de Strahler minimal retenu.
+#' @return Un objet `sf` des tronçons de cours d'eau, en CRS d'origine.
+#' @keywords internal
+.sim2_cache <- new.env(parent = emptyenv())
+
+.sim2_cours_eau_cache <- function(con, strahler_min = 2) {
+  cle <- paste0("cours_eau_", strahler_min)
+
+  if (!exists(cle, envir = .sim2_cache, inherits = FALSE)) {
+    cours <- read_sf(
+      con,
+      schema = "r400_cours_deau",
+      table = "ice_vilaine_troncons_strahler"
+    )
+    cours <- sf::st_zm(cours, drop = TRUE, what = "ZM")
+
+    col_strahler <- names(cours)[grepl("strahler", names(cours), ignore.case = TRUE)][1]
+    if (!is.na(col_strahler)) {
+      cours <- cours[
+        !is.na(cours[[col_strahler]]) & cours[[col_strahler]] >= strahler_min,
+        ,
+        drop = FALSE
+      ]
+    }
+
+    assign(cle, cours, envir = .sim2_cache)
+  }
+
+  get(cle, envir = .sim2_cache, inherits = FALSE)
+}
+```
+
+# .sim2_preparer_cours_eau
+
+```{r function-.sim2_preparer_cours_eau}
+#' Préparer les cours d'eau pour une carte
+#'
+#' Reprojette les tronçons dans le CRS de la carte puis les restreint soit à
+#' l'intérieur du territoire (`decouper_territoire = TRUE`), soit aux tronçons
+#' situés dans la zone tampon autour du territoire (`FALSE`).
+#'
+#' Lorsque `decouper_territoire = TRUE`, les tronçons sont coupés exactement
+#' sur le contour du territoire : seule la partie située à l'intérieur est
+#' conservée. Seules les géométries linéaires sont renvoyées.
+#'
+#' @param cours_eau Objet `sf` des tronçons, ou `NULL`.
+#' @param territoire_proj Territoire `sf` déjà reprojeté dans `crs_cible`.
+#' @param crs_cible CRS de la carte (celui de la grille SIM2).
+#' @param buffer_cible Zone tampon autour du territoire, dans `crs_cible`.
+#'   Utilisée seulement si `decouper_territoire = FALSE`.
+#' @param decouper_territoire Si TRUE, découpe les tronçons sur le territoire.
+#' @return Un objet `sf` de lignes, ou `NULL` s'il n'y a rien à afficher.
+#' @keywords internal
+.sim2_preparer_cours_eau <- function(cours_eau,
+                                     territoire_proj,
+                                     crs_cible,
+                                     buffer_cible,
+                                     decouper_territoire = TRUE) {
+  if (is.null(cours_eau) || !inherits(cours_eau, "sf") || nrow(cours_eau) == 0) {
+    return(NULL)
+  }
+
+  cours_eau <- sf::st_transform(cours_eau, crs_cible)
+
+  if (isTRUE(decouper_territoire)) {
+    emprise <- sf::st_union(sf::st_make_valid(territoire_proj))
+
+    sf::sf_use_s2(FALSE)
+    cours_eau <- sf::st_make_valid(cours_eau)
+    cours_eau <- suppressWarnings(sf::st_intersection(cours_eau, emprise))
+
+    if (nrow(cours_eau) > 0) {
+      cours_eau <- suppressWarnings(sf::st_collection_extract(cours_eau, "LINESTRING"))
+    }
+  } else {
+    cours_eau <- cours_eau[lengths(sf::st_intersects(cours_eau, buffer_cible)) > 0, , drop = FALSE]
+  }
+
+  types <- as.character(sf::st_geometry_type(cours_eau))
+  cours_eau <- cours_eau[types %in% c("LINESTRING", "MULTILINESTRING"), , drop = FALSE]
+
+  if (nrow(cours_eau) == 0) {
+    return(NULL)
+  }
+
+  cours_eau
+}
+```
+
+# sim2_validate_map_inputs
+    
+.sim2_validate_map_inputs() permet notamment de vérifier les dates, les mois, le CRS, les variables et le seuil de complétude avant tout accès à PostgreSQL.
+
+Cette fonction intervient avant les calculs statistiques et les opérations spatiales.
+
+Elle centralise les contrôles communs aux deux fonctions publiques :
+- plot_current_hydrological_year_map()
+- plot_hydrological_year_seasonal_maps()
+Elle vérifie notamment la variable et son mode d'affichage en s'appuyant sur la fonction .sim2_map_config() créée précédemment.
+
+Elle normalise également les paramètres pour éviter de répéter les mêmes validations dans les fonctions suivantes.
+    
+
+```{r function-.sim2_validate_map_inputs}
+
+#' Valider les paramètres des cartes SIM2
+#'
+#' @description
+#' Vérifie et normalise les paramètres utilisés pour la production
+#' des cartes annuelles et saisonnières des variables SIM2.
+#'
+#' Cette fonction contrôle notamment :
+#' - la validité du territoire géographique ;
+#' - la date de début de l'année hydrologique ;
+#' - les mois sélectionnés ;
+#' - la période climatologique de référence ;
+#' - la variable SIM2 et son mode de représentation ;
+#' - le seuil minimal de complétude des données ;
+#' - les paramètres de représentation des cours d'eau ;
+#' - la taille des mailles SIM2.
+#'
+#' Les paramètres validés sont retournés sous forme de liste.
+#'
+#' @param territoire Objet sf contenant le territoire à cartographier.
+#' Il doit contenir des géométries polygonales et posséder un CRS valide.
+#'
+#' @param date_debut_hydro_year Date de début de l'année hydrologique.
+#' Exemple : as.Date("2025-09-01").
+#'
+#' @param variable Nom de la variable SIM2.
+#' Voir `.sim2_map_config()` pour la liste des variables autorisées.
+#'
+#' @param mode_affichage Mode de représentation :
+#' \describe{
+#'   \item{valeur}{Valeurs dans l'unité d'origine}
+#'   \item{ecart_pct}{Écart relatif à la normale en pourcentage}
+#'   \item{anomalie}{Anomalie absolue en °C}
+#' }
+#'
+#' @param reference_period Vecteur numérique de deux années
+#' définissant la période climatologique de référence.
+#' Par défaut : c(1991, 2020).
+#'
+#' @param mois Vecteur d'entiers compris entre 1 et 12.
+#' Si NULL, les douze mois sont sélectionnés.
+#'
+#' @param min_completeness Seuil minimal de complétude des données,
+#' compris entre 0 et 1.
+#' Par défaut : 0.80.
+#'
+#' @param strahler_min Ordre de Strahler minimal des cours d'eau
+#' représentés. Par défaut : 2.
+#'
+#' @param taille_cours_eau Épaisseur des cours d'eau sur la carte.
+#' Par défaut : 0.3.
+#'
+#' @param cellsize Taille des mailles SIM2 en mètres.
+#' Par défaut : 8000.
+#'
+#' @return
+#' Une liste contenant les paramètres validés et normalisés :
+#' \describe{
+#'   \item{territoire}{Territoire sf}
+#'   \item{date_debut_hydro_year}{Date de début}
+#'   \item{date_fin_hydro_year}{Date de fin exclusive}
+#'   \item{variable}{Variable SIM2}
+#'   \item{mode_affichage}{Mode de représentation}
+#'   \item{reference_period}{Période climatologique}
+#'   \item{mois}{Mois sélectionnés}
+#'   \item{min_completeness}{Seuil de complétude}
+#'   \item{strahler_min}{Ordre de Strahler minimal}
+#'   \item{taille_cours_eau}{Épaisseur des cours d'eau}
+#'   \item{cellsize}{Taille des mailles}
+#'   \item{config}{Configuration cartographique de la variable}
+#' }
+#'
+#' @details
+#' La date de fin de l'année hydrologique est calculée
+#' automatiquement à partir de la date de début.
+#'
+#' Les dates sont interprétées selon une période de douze mois.
+#' La date de fin est exclusive.
+#'
+#' Le seuil de complétude est exprimé sous forme décimale :
+#' 0.80 correspond à 80 % des données quotidiennes attendues.
+#'
+#' @examples
+#' \dontrun{
+#'
+#' parametres <- .sim2_validate_map_inputs(
+#'   territoire = bassin_vilaine,
+#'   date_debut_hydro_year = as.Date("2025-09-01"),
+#'   variable = "precip",
+#'   mode_affichage = "ecart_pct",
+#'   reference_period = c(1991, 2020)
+#' )
+#'
+#' parametres$mois
+#' parametres$date_fin_hydro_year
+#'
+#' }
+#'
+#' @keywords internal
+.sim2_validate_map_inputs <- function(
+    territoire,
+    date_debut_hydro_year,
+    variable = "precip",
+    mode_affichage = "valeur",
+    reference_period = c(1991, 2020),
+    mois = NULL,
+    min_completeness = 0.80,
+    strahler_min = 2,
+    taille_cours_eau = 0.3,
+    cellsize = 8000
+) {
+
+  # --------------------------------------------------
+  # 1. Validation du territoire
+  # --------------------------------------------------
+
+  if (!inherits(territoire, "sf")) {
+    stop(
+      "territoire must be an sf object.",
+      call. = FALSE
+    )
+  }
+
+  if (nrow(territoire) == 0) {
+    stop(
+      "territoire contains no features.",
+      call. = FALSE
+    )
+  }
+
+  if (is.na(sf::st_crs(territoire))) {
+    stop(
+      "territoire must have a valid CRS.",
+      call. = FALSE
+    )
+  }
+
+  geometries <- sf::st_geometry(territoire)
+
+  if (any(sf::st_is_empty(geometries))) {
+    stop(
+      "territoire contains empty geometries.",
+      call. = FALSE
+    )
+  }
+
+  types_geometries <- unique(
+    as.character(
+      sf::st_geometry_type(territoire)
+    )
+  )
+
+  if (!all(
+    types_geometries %in% c(
+      "POLYGON",
+      "MULTIPOLYGON"
+    )
+  )) {
+    stop(
+      "territoire must contain POLYGON or MULTIPOLYGON geometries.",
+      call. = FALSE
+    )
+  }
+
+  if (any(!sf::st_is_valid(territoire))) {
+    stop(
+      paste(
+        "territoire contains invalid geometries.",
+        "Please repair them using sf::st_make_valid()."
+      ),
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 2. Validation de la date de début
+  # --------------------------------------------------
+
+  if (length(date_debut_hydro_year) != 1 ||
+      is.na(date_debut_hydro_year)) {
+
+    stop(
+      "date_debut_hydro_year must contain exactly one valid date.",
+      call. = FALSE
+    )
+  }
+
+  date_debut_hydro_year <- tryCatch(
+    as.Date(date_debut_hydro_year),
+    error = function(e) NA
+  )
+
+  if (length(date_debut_hydro_year) != 1 ||
+      is.na(date_debut_hydro_year)) {
+
+    stop(
+      "date_debut_hydro_year must be a valid date.",
+      call. = FALSE
+    )
+  }
+
+  # Calcul de la date de fin exclusive
+  date_fin_hydro_year <- seq(
+    date_debut_hydro_year,
+    by = "12 months",
+    length.out = 2
+  )[2]
+
+  if (is.na(date_fin_hydro_year)) {
+    stop(
+      "Unable to calculate the end date of the hydrological year.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 3. Validation de la variable et du mode
+  # --------------------------------------------------
+
+  config <- .sim2_map_config(
+    variable = variable,
+    mode_affichage = mode_affichage
+  )
+
+  # --------------------------------------------------
+  # 4. Validation de la période climatologique
+  # --------------------------------------------------
+
+  if (!is.numeric(reference_period) ||
+      length(reference_period) != 2 ||
+      anyNA(reference_period) ||
+      any(!is.finite(reference_period)) ||
+      any(reference_period != as.integer(reference_period)) ||
+      reference_period[1] > reference_period[2]) {
+
+    stop(
+      paste(
+        "reference_period must contain two valid",
+        "ordered integer years."
+      ),
+      call. = FALSE
+    )
+  }
+
+  reference_period <- as.integer(reference_period)
+
+  # --------------------------------------------------
+  # 5. Validation des mois
+  # --------------------------------------------------
+
+  if (is.null(mois)) {
+
+    mois <- 1:12
+
+  } else {
+
+    if (!is.numeric(mois) ||
+        length(mois) == 0 ||
+        anyNA(mois) ||
+        any(!is.finite(mois)) ||
+        any(mois != as.integer(mois)) ||
+        any(mois < 1 | mois > 12) ||
+        anyDuplicated(mois)) {
+
+      stop(
+        paste(
+          "mois must be NULL or a vector of",
+          "unique integers between 1 and 12."
+        ),
+        call. = FALSE
+      )
+    }
+
+    mois <- sort(as.integer(mois))
+  }
+
+  # --------------------------------------------------
+  # 6. Validation de la complétude
+  # --------------------------------------------------
+
+  if (!is.numeric(min_completeness) ||
+      length(min_completeness) != 1 ||
+      is.na(min_completeness) ||
+      !is.finite(min_completeness) ||
+      min_completeness < 0 ||
+      min_completeness > 1) {
+
+    stop(
+      "min_completeness must be a numeric value between 0 and 1.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 7. Validation de l'ordre de Strahler
+  # --------------------------------------------------
+
+  if (!is.numeric(strahler_min) ||
+      length(strahler_min) != 1 ||
+      is.na(strahler_min) ||
+      !is.finite(strahler_min) ||
+      strahler_min < 1 ||
+      strahler_min != as.integer(strahler_min)) {
+
+    stop(
+      "strahler_min must be a positive integer.",
+      call. = FALSE
+    )
+  }
+
+  strahler_min <- as.integer(strahler_min)
+
+  # --------------------------------------------------
+  # 8. Validation de l'épaisseur des cours d'eau
+  # --------------------------------------------------
+
+  if (!is.numeric(taille_cours_eau) ||
+      length(taille_cours_eau) != 1 ||
+      is.na(taille_cours_eau) ||
+      !is.finite(taille_cours_eau) ||
+      taille_cours_eau <= 0) {
+
+    stop(
+      "taille_cours_eau must be a positive numeric value.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 9. Validation de la taille des mailles
+  # --------------------------------------------------
+
+  if (!is.numeric(cellsize) ||
+      length(cellsize) != 1 ||
+      is.na(cellsize) ||
+      !is.finite(cellsize) ||
+      cellsize <= 0) {
+
+    stop(
+      "cellsize must be a positive numeric value.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 10. Retour des paramètres normalisés
+  # --------------------------------------------------
+
+  list(
+
+    territoire = territoire,
+
+    date_debut_hydro_year =
+      date_debut_hydro_year,
+
+    date_fin_hydro_year =
+      date_fin_hydro_year,
+
+    variable = variable,
+
+    mode_affichage = mode_affichage,
+
+    reference_period = reference_period,
+
+    mois = mois,
+
+    min_completeness = min_completeness,
+
+    strahler_min = strahler_min,
+
+    taille_cours_eau = taille_cours_eau,
+
+    cellsize = cellsize,
+
+    config = config
+
+  )
+}
+
+```
+  
+```{r example-sim2_validate_map_inputs}
+# Précipitations en écart à la normale
+
+parametres <- .sim2_validate_map_inputs(
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "precip",
+  mode_affichage = "ecart_pct"
+)
+
+parametres$mois
+parametres$config$titre_echelle
+parametres$date_fin_hydro_year
+
+
+# Température en anomalie absolue
+parametres <- .sim2_validate_map_inputs(
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "t",
+  mode_affichage = "anomalie",
+  min_completeness = 0.80
+)
+
+parametres$mois
+parametres$config$titre_echelle
+parametres$date_fin_hydro_year
+
+# SWI sur le premier trimestre
+parametres <- .sim2_validate_map_inputs(
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "swi_q",
+  mode_affichage = "valeur",
+  mois = c(1, 2, 3)
+)
+
+parametres$mois
+parametres$config$titre_echelle
+parametres$date_fin_hydro_year
+
+```
+  
+
+# get_sim2_hydrological_statistics
+    
+
+Elle sera chargée de calculer, directement dans PostgreSQL :
+1. Le cumul ou la moyenne de la période observée, selon la variable.
+2. La normale climatologique sur 1991-2020.
+3. Le nombre de jours disponibles.
+4. Le taux de complétude.
+5. L'écart relatif en % lorsque celui-ci est autorisé.
+6. L'anomalie absolue pour les températures.
+Point important : je conserverai les conventions de ta table meteo.sim2_quotidien et les coordonnées lambx / lamby. Les calculs saisonniers et annuels s'appuieront ensuite sur cette même fonction statistique.    
+    
+Nous passons à la fonction 3 : get_sim2_hydrological_statistics().
+
+Elle constitue le moteur de calcul commun aux futures cartes annuelles et saisonnières. Elle travaille directement sur meteo.sim2_quotidien, avec les coordonnées lambx et lamby de la grille SIM2 et les variables que tu viens de détailler.
+
+J’intègre notamment deux règles importantes :
+- La complétude minimale de 80 % est vérifiée séparément pour la période observée et pour chaque année de référence.
+- La normale climatique est calculée comme la moyenne des statistiques annuelles de référence admissibles, et non comme une agrégation de toutes les journées de la période de référence.
+Les variables cumulatives (precip, etp, pe) sont sommées ; les variables d’état (swi_q, t, tinf_h, tsup_h) sont moyennées, conformément à la configuration définie dans .sim2_map_config().
+  
+```{r function-get_sim2_hydrological_statistics}
+#' Statistiques SIM2 pour une période de mois unique
+#'
+#' Calcule, pour chaque maille, la situation observée sur l'année hydrologique
+#' par rapport à la normale de la chronique de référence, pour un ensemble de
+#' mois donné (un seul panneau).
+#'
+#' Cette fonction est un enveloppe de `get_sim2_stats_par_panneau()` : elle
+#' regroupe les mois demandés dans un panneau unique et renvoie le résultat
+#' sans la colonne `panneau`. Elle conserve l'ancienne signature pour
+#' compatibilité avec le code existant.
+#'
+#' @param con Connexion DBI active vers PostgreSQL.
+#' @param sim2_grid Objet `sf` ou `data.frame` contenant les colonnes `lambx`
+#'   et `lamby` des mailles à calculer.
+#' @param date_debut_hydro_year Date de début de l'année hydrologique observée.
+#'   La période observée couvre 12 mois à partir de cette date.
+#' @param variable Nom de la variable SIM2 (par exemple `"precip"`, `"t"`,
+#'   `"swi_q"`). Doit être une variable acceptée par `.sim2_map_config()`.
+#' @param mode_affichage Conservé pour compatibilité. Non utilisé : toutes les
+#'   colonnes d'écart sont calculées, la fonction appelante choisit celle à
+#'   afficher.
+#' @param reference_period Vecteur `c(debut, fin)` de la chronique de
+#'   normales, par exemple `c(1991, 2020)`.
+#' @param mois Vecteur d'entiers entre 1 et 12 correspondant aux mois à
+#'   agréger. `NULL` (par défaut) désigne les 12 mois de l'année.
+#' @param min_completeness Part minimale de jours renseignés (entre 0 et 1)
+#'   pour retenir la valeur observée. En dessous, `observe` vaut `NA`.
+#' @param ... Arguments transmis à `get_sim2_stats_par_panneau()`, par exemple
+#'   `schema`, `table`, `schema_normales`, `table_normales`.
+#'
+#' @return Un data.frame avec une ligne par maille et les colonnes :
+#' \describe{
+#'   \item{lambx, lamby}{Coordonnées de la maille SIM2.}
+#'   \item{observe}{Valeur observée sur la période (cumul ou moyenne selon la
+#'     variable), `NA` si la complétude est insuffisante.}
+#'   \item{normale}{Normale de la chronique de référence pour les mêmes mois.}
+#'   \item{ecart_abs}{Écart absolu : `observe - normale`.}
+#'   \item{ecart_pct}{Écart relatif en pourcentage : `100 * ecart_abs / normale`.}
+#'   \item{ratio}{Rapport à la normale en pourcentage : `100 * observe / normale`.}
+#'   \item{completude_observe}{Part de jours renseignés dans la période observée.}
+#'   \item{nb_jours_observes}{Nombre de jours renseignés dans la période observée.}
+#'   \item{nb_jours_attendus}{Nombre de jours théoriques dans la période observée.}
+#'   \item{nb_annees_reference}{Nombre d'années de la chronique retenues pour
+#'     la normale.}
+#' }
+#'
+#' @details
+#' Les normales sont lues dans la table précalculée `sim2_normales` ; aucune
+#' donnée quotidienne n'est relue pour la référence. Pour une période de
+#' plusieurs mois, la normale se reconstitue à partir des normales mensuelles :
+#' somme pour les cumuls, moyenne pondérée par le nombre de jours pour les
+#' variables d'état.
+#'
+#' Si la chronique demandée n'est pas présente dans la table des normales, la
+#' fonction s'arrête avec la commande `update_sim2_normales()` à lancer.
+#'
+#' @seealso [get_sim2_stats_par_panneau()] pour calculer plusieurs panneaux
+#'   en une seule requête.
+#' @keywords internal
+get_sim2_hydrological_statistics <- function(con,
+                                             sim2_grid,
+                                             date_debut_hydro_year,
+                                             variable = "precip",
+                                             mode_affichage = "valeur",
+                                             reference_period = c(1991, 2020),
+                                             mois = NULL,
+                                             min_completeness = 0.80,
+                                             ...) {
+  mois <- if (is.null(mois)) 1:12 else as.integer(mois)
+
+  get_sim2_stats_par_panneau(
+    con = con,
+    sim2_grid = sim2_grid,
+    date_debut_hydro_year = date_debut_hydro_year,
+    variable = variable,
+    panneaux = data.frame(panneau = 1L, mois = mois),
+    reference_period = reference_period,
+    min_completeness = min_completeness,
+    ...
+  )
+}
+
+```
+  
+
+
+```{r example-get_sim2_hydrological_statistics}
+
+config <- read_db_config(
+  "C:/workspace/gwilenalim/yaml/config.yml"
+)
+
+con <- connect_postgis(config)
+
+sim2_grid <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT DISTINCT
+    lambx,
+    lamby
+  FROM meteo.sim2_grille
+  WHERE lambx IS NOT NULL
+    AND lamby IS NOT NULL
+  "
+)
+
+stats <- get_sim2_hydrological_statistics(
+  con = con,
+  sim2_grid = sim2_grid,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "precip",
+  mode_affichage = "ecart_pct",
+  reference_period = c(1991, 2020),
+  min_completeness = 0.80
+)
+
+
+```
+
+
+# .sim2_noms_periodes
+
+```{r function-.sim2_noms_periodes}
+#' Noms français des mois, des saisons et correspondance mois / saison
+#'
+#' Les saisons sont les trimestres calendaires : Hiver (janvier à mars),
+#' Printemps (avril à juin), Été (juillet à septembre), Automne (octobre
+#' à décembre).
+#'
+#' @name .sim2_noms_periodes
+#' @keywords internal
+NULL
+
+#' @rdname .sim2_noms_periodes
+#' @param mois Vecteur d'entiers entre 1 et 12.
+#' @return Vecteur de noms de mois en français.
+.sim2_nom_mois <- function(mois) {
+  c("Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+    "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre")[as.integer(mois)]
+}
+
+#' @rdname .sim2_noms_periodes
+#' @param saison Vecteur d'entiers entre 1 (Hiver) et 4 (Automne).
+#' @return Vecteur de noms de saisons en français.
+.sim2_nom_saison <- function(saison) {
+  c("Hiver", "Printemps", "Été", "Automne")[as.integer(saison)]
+}
+
+#' @rdname .sim2_noms_periodes
+#' @return Vecteur des numéros de saison (1 à 4) correspondant aux mois.
+.sim2_saison_de_mois <- function(mois) {
+  ((as.integer(mois) - 1L) %/% 3L) + 1L
+}
+
+#' @rdname .sim2_noms_periodes
+#' @return Vecteur des trois mois (entiers) de la saison.
+.sim2_mois_de_saison <- function(saison) {
+  (3L * (as.integer(saison) - 1L)) + 1:3
+}
+```
+
+
+
+
+# sim2_prepare_map_data
+
+Son rôle est de préparer les données statistiques pour leur représentation spatiale, en conservant la géométrie des mailles SIM2.
+
+Objectifs :
+- Rattacher les statistiques hydrologiques aux polygones de la grille SIM2.
+- Conserver la géométrie sf des mailles.
+- Sélectionner la variable à cartographier selon le mode d'affichage.
+- Éliminer les mailles sans valeur exploitable.
+- Vérifier la cohérence des données avant leur transmission aux fonctions de cartographie.
+Les correspondances sont les suivantes :
+Mode d'affichage	Colonne statistique	Variable cartographiée
+valeur	observe	Valeur calculée
+ecart_pct	ecart_pct	Écart relatif en %
+ecart_abs	anomalie	Anomalie absolue
+
+
+```{r function-sim2_prepare_map_data}
+
+#' Préparer les données statistiques SIM2 pour la cartographie
+#'
+#' Associe les statistiques hydrologiques calculées par
+#' `get_sim2_hydrological_statistics()` aux géométries des mailles
+#' de la grille SIM2.
+#'
+#' La jointure est effectuée à partir des coordonnées `lambx` et
+#' `lamby`. La géométrie de la grille est conservée.
+#'
+#' Selon le mode d'affichage, la fonction sélectionne la variable
+#' statistique appropriée et la place dans une colonne commune
+#' nommée `valeur_carto`.
+#'
+#' Les mailles pour lesquelles aucune valeur cartographiable
+#' n'est disponible sont supprimées.
+#'
+#' @param sim2_grid Objet `sf` contenant les polygones des mailles
+#'   SIM2. Il doit contenir les colonnes `lambx` et `lamby`.
+#'
+#' @param statistiques Résultat de
+#'   `get_sim2_hydrological_statistics()`. Il doit contenir les
+#'   colonnes `lambx`, `lamby` ainsi que la colonne statistique
+#'   correspondant au mode d'affichage.
+#'
+#' @param variable Nom de la variable SIM2 :
+#'   `precip`, `swi_q`, `t`, `tinf_h`, `tsup_h`, `etp` ou `pe`.
+#'
+#' @param mode_affichage Mode de représentation :
+#'   - `valeur` : valeur calculée sur la période hydrologique ;
+#'   - `ecart_pct` : écart relatif à la normale en pourcentage ;
+#'   - `anomalie` : anomalie absolue par rapport à la normale.
+#'
+#'   Les modes autorisés dépendent de la variable et sont vérifiés
+#'   par `.sim2_map_config()`.
+#'
+#' @return Un objet `sf` contenant :
+#'   - les attributs de la grille SIM2 ;
+#'   - les statistiques hydrologiques ;
+#'   - une colonne `valeur_carto` contenant la valeur à représenter ;
+#'   - la géométrie des mailles.
+#'
+#'   Les mailles sans valeur cartographiable sont exclues.
+#'
+#' @details
+#' La correspondance entre les modes d'affichage et les colonnes
+#' statistiques est la suivante :
+#'
+#' | Mode | Colonne source |
+#' |------|----------------|
+#' | valeur | observe |
+#' | ecart_pct | ecart_pct |
+#' | anomalie | ecart_abs |
+#'
+#' La complétude minimale est contrôlée en amont par
+#' `get_sim2_hydrological_statistics()`. Cette fonction ne
+#' recalcule pas ce critère.
+#'
+#' @examples
+#' \dontrun{
+#' statistiques <- get_sim2_hydrological_statistics(
+#'   con = con,
+#'   sim2_grid = sim2_grid,
+#'   date_debut_hydro_year = as.Date("2025-09-01"),
+#'   variable = "precip"
+#' )
+#'
+#' donnees_carto <- .sim2_prepare_map_data(
+#'   sim2_grid = sim2_grid,
+#'   statistiques = statistiques,
+#'   variable = "precip",
+#'   mode_affichage = "valeur"
+#' )
+#' }
+#'
+#' @keywords internal
+#' @noRd
+
+.sim2_prepare_map_data <- function(
+    sim2_grid,
+    statistiques,
+    variable = "precip",
+    mode_affichage = "valeur"
+) {
+
+  # --------------------------------------------------
+  # 1. Validation de la grille spatiale
+  # --------------------------------------------------
+
+  if (!inherits(sim2_grid, "sf")) {
+    stop(
+      "`sim2_grid` doit être un objet sf.",
+      call. = FALSE
+    )
+  }
+
+  if (nrow(sim2_grid) == 0) {
+    stop(
+      "`sim2_grid` ne contient aucune maille.",
+      call. = FALSE
+    )
+  }
+
+  colonnes_cles <- c("lambx", "lamby")
+
+  if (!all(colonnes_cles %in% names(sim2_grid))) {
+    stop(
+      "`sim2_grid` doit contenir les colonnes lambx et lamby.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 2. Validation des coordonnées de la grille
+  # --------------------------------------------------
+
+  for (col in colonnes_cles) {
+
+    x <- sim2_grid[[col]]
+
+    if (
+      !is.numeric(x) ||
+      anyNA(x) ||
+      any(!is.finite(x)) ||
+      any(x != as.integer(x))
+    ) {
+      stop(
+        sprintf(
+          "La colonne `%s` doit contenir des entiers valides.",
+          col
+        ),
+        call. = FALSE
+      )
+    }
+
+    sim2_grid[[col]] <- as.integer(x)
+  }
+
+  # Une maille doit être identifiée par un couple
+  # unique de coordonnées.
+
+  if (anyDuplicated(
+    sim2_grid[, colonnes_cles]
+  )) {
+    stop(
+      "La grille SIM2 contient des couples lambx/lamby dupliqués.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 3. Validation des statistiques
+  # --------------------------------------------------
+
+  if (!is.data.frame(statistiques)) {
+    stop(
+      "`statistiques` doit être un data.frame.",
+      call. = FALSE
+    )
+  }
+
+  if (nrow(statistiques) == 0) {
+    stop(
+      "`statistiques` ne contient aucune observation.",
+      call. = FALSE
+    )
+  }
+
+  colonnes_statistiques <- c(
+    "lambx",
+    "lamby",
+    "observe",
+    "normale",
+    "ecart_abs",
+    "ecart_pct",
+    "ratio",
+    "completude_observe",
+    "nb_jours_observes",
+    "nb_jours_attendus",
+    "nb_annees_reference"
+  )
+
+  colonnes_manquantes <- setdiff(
+    colonnes_statistiques,
+    names(statistiques)
+  )
+
+  if (length(colonnes_manquantes) > 0) {
+    stop(
+      paste0(
+        "Colonnes manquantes dans `statistiques` : ",
+        paste(colonnes_manquantes, collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 4. Validation des coordonnées statistiques
+  # --------------------------------------------------
+
+  for (col in colonnes_cles) {
+
+    x <- statistiques[[col]]
+
+    if (
+      !is.numeric(x) ||
+      anyNA(x) ||
+      any(!is.finite(x)) ||
+      any(x != as.integer(x))
+    ) {
+      stop(
+        sprintf(
+          "La colonne `%s` des statistiques doit contenir des entiers valides.",
+          col
+        ),
+        call. = FALSE
+      )
+    }
+
+    statistiques[[col]] <- as.integer(x)
+  }
+
+  if (anyDuplicated(
+    statistiques[, colonnes_cles]
+  )) {
+    stop(
+      "Les statistiques contiennent des couples lambx/lamby dupliqués.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 5. Configuration de la variable et du mode
+  # --------------------------------------------------
+
+  config <- .sim2_map_config(
+    variable = variable,
+    mode_affichage = mode_affichage
+  )
+
+  # --------------------------------------------------
+  # 6. Sélection de la colonne à cartographier
+  # --------------------------------------------------
+
+  colonne_carto <- switch(
+    mode_affichage,
+
+    valeur = "observe",
+
+    ecart_pct = "ecart_pct",
+
+    anomalie = "ecart_abs",
+
+    stop(
+      sprintf(
+        "Mode d'affichage non reconnu : %s.",
+        mode_affichage
+      ),
+      call. = FALSE
+    )
+  )
+
+  if (!colonne_carto %in% names(statistiques)) {
+    stop(
+      sprintf(
+        "La colonne `%s` est absente des statistiques.",
+        colonne_carto
+      ),
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 7. Vérification des collisions de colonnes
+  # --------------------------------------------------
+
+  # Les coordonnées constituent les seules colonnes
+  # communes autorisées entre les deux tables.
+
+  collisions <- intersect(
+    setdiff(names(sim2_grid), c(colonnes_cles, attr(sim2_grid, "sf_column"))),
+    setdiff(names(statistiques), colonnes_cles)
+  )
+
+  if (length(collisions) > 0) {
+    stop(
+      paste0(
+        "Des colonnes sont présentes à la fois dans la grille ",
+        "et dans les statistiques : ",
+        paste(collisions, collapse = ", "),
+        ". Renommer ou supprimer ces colonnes avant la jointure."
+      ),
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 8. Préparation de la colonne cartographique
+  # --------------------------------------------------
+
+  statistiques$valeur_carto <- as.numeric(
+    statistiques[[colonne_carto]]
+  )
+
+  # --------------------------------------------------
+  # 9. Jointure spatiale
+  # --------------------------------------------------
+
+  donnees_carto <- dplyr::left_join(
+    sim2_grid,
+    statistiques,
+    by = colonnes_cles,
+    relationship = "one-to-one"
+  )
+
+  # --------------------------------------------------
+  # 10. Suppression des mailles sans valeur exploitable
+  # --------------------------------------------------
+
+  valeurs_valides <- !is.na(
+    donnees_carto$valeur_carto
+  ) & is.finite(
+    donnees_carto$valeur_carto
+  )
+
+  donnees_carto <- donnees_carto[
+    valeurs_valides,
+    ,
+    drop = FALSE
+  ]
+
+  # --------------------------------------------------
+  # 11. Vérification du résultat spatial
+  # --------------------------------------------------
+
+  if (!inherits(donnees_carto, "sf")) {
+    stop(
+      "La jointure a entraîné la perte de la géométrie spatiale.",
+      call. = FALSE
+    )
+  }
+
+  if (nrow(donnees_carto) == 0) {
+    warning(
+      "Aucune maille ne possède de valeur cartographiable pour ",
+      "la variable `", variable,
+      "` et le mode `", mode_affichage, "`.",
+      call. = FALSE
+    )
+  }
+
+  # --------------------------------------------------
+  # 12. Retour
+  # --------------------------------------------------
+
+  donnees_carto
+
+}
+
+```
+  
+
+
+
+
+
+```{r development-inflate, eval=FALSE}
+# Run but keep eval=FALSE to avoid infinite loop
+# Execute in the console directly
+fusen::inflate(flat_file = "dev/flat_plot_current_hydrological_year_map.Rmd", vignette_name = NA)
+devtools::load_all()
+```
+

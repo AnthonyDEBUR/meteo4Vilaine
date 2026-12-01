@@ -27,7 +27,8 @@ If it is the first time you use {fusen}, after 'description', you can directly r
 pkgload::load_all(export_all = FALSE)
 ```
 
-
+Les fonctions inflate dans ce fichiers portent sur la valorisation des données open source Météo France relevées quotidiennement ou au pas de temps horaires sur les différentes stations météo. Ce sont donc des mesures physiques.
+Les données ont été récupérées à partir du package meteo4DCE (voir https://rpubs.com/ADebur/meteo4DCE) qui permet de bancariser les données issues des API.
 
 # Creation de la requete SQL qui calcule la somme des precipitations entre deux dates
 
@@ -85,10 +86,16 @@ create_sql_requete_calcule_somme <- function(con) {
       FROM 
           meteo.stations_meteo_france_quotidienne s
       JOIN 
-          meteo.donnees_journalieres d ON s.id = d.id_station
+          (
+              SELECT DISTINCT ON (id_station, date)
+                  *
+              FROM meteo.donnees_journalieres
+              WHERE \"RR\" IS NOT NULL
+              ORDER BY id_station, date, ctid DESC
+          ) d
+          ON s.id = d.id_station
       WHERE 
-          d.\"RR\" IS NOT NULL
-          AND d.date BETWEEN date_debut AND date_fin
+          d.date BETWEEN date_debut AND date_fin
       GROUP BY 
           s.id, s.alt, s.geometry
       HAVING 

@@ -1,0 +1,837 @@
+---
+title: "Package meteo4Vilaine"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Prise en main de meteo4Vilaine}
+  %\VignetteEngine{knitr::rmarkdown}
+  \usepackage[utf8]{inputenc}
+---
+
+# Introduction
+
+Le package **meteo4Vilaine** permet d'interroger et d'exploiter les données météorologiques stockées dans une base PostgreSQL/PostGIS.
+
+Deux grandes familles de données sont disponibles :
+
+- les observations météorologiques issues des stations Météo-France ;
+- les données spatialisées du modèle **SIM2 (Safran-Isba-Modcou)** diffusé par Météo-France.
+
+Les fonctions du package permettent de :
+
+- gérer les connexions PostgreSQL/PostGIS ;
+- interroger les tables attributaires et spatiales ;
+- manipuler des objets sf ;
+- accéder aux données SIM2 quotidiennes ;
+- réaliser des agrégations spatiales ;
+- produire des graphiques climatologiques.
+
+# Fonctions de base liées à la base POSTGRESQL / POSTGIS
+
+## Connexion à la base de données
+
+```{r connexion}
+library(meteo4Vilaine)
+
+config <- read_db_config(
+  "C:/workspace/gwilenalim/yaml/config.yml"
+)
+
+con <- connect_postgis(config)
+```
+
+Vérification de la connexion :
+
+```{r}
+db_connection_is_valid(con)
+```
+
+## Exploration de la base
+
+Lister les schémas disponibles :
+
+```{r}
+tail(list_schemas(con))
+```
+
+Lister les tables du schéma météo :
+
+Les tables donnees_horaires et donnees_journalieres contiennent les données de mesure aux stations accessibles en opendata auprès de Météo France. 
+Les tables stations_meteo_france_horaire et  stations_meteo_quotidienne listent ces stations.
+
+La table sim2_grille correspond aux grilles des données open data Météo France sim-safran qui modélisent sur une grille de 8 km de côté les différentes données météo.
+
+Les données correspondantes sont dans la table sim2_quotidien.
+
+
+```{r}
+list_tables(
+  con,
+  schema = "r400_cours_deau"
+)
+```
+
+## Variables disponibles dans les bases
+
+## Contenu de la base des stations météo
+
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "stations_meteo_france"
+)
+
+knitr::kable(meta)
+```
+## Contenu de la base des données horaires mesurées aux stations
+
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "donnees_horaires"
+)
+
+knitr::kable(meta)
+```
+
+## Contenu de la base des données journalières mesurées aux stations
+
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "donnees_journalieres"
+)
+
+knitr::kable(meta)
+```
+
+## Contenu de la grille sim
+
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "sim2_grille"
+)
+
+knitr::kable(meta)
+```
+
+
+## Contenu de la base SIM
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "sim2_quotidien"
+)
+
+knitr::kable(meta)
+```
+
+
+## Contenu de la base des normales climatiques
+
+```{r}
+meta <- get_table_metadata(
+  con,
+  "meteo",
+  "sim2_normales"
+)
+
+knitr::kable(meta)
+```
+
+
+
+## signification d'une variable
+```{r}
+get_variable_description(
+    con,
+    variable="etp",
+    table = "sim2_quotidien",
+    schema = "meteo"
+) 
+```
+
+
+
+# Utilisation des données stations
+
+## Création de la fonction SQL qui calcule la somme des précipitations au niveau d'une station météo entre 2 dates
+
+```{r eval=FALSE}
+create_sql_requete_calcule_somme(con)
+```
+
+## Calcul des précipitations cumulées entre 2 dates pour toutes les stations
+
+Seules les stations ayant un nombre total de données disponible divisé par le nombre de jours supérieur ou égale au taux de complétude sont prises en compte.
+
+```{r}
+pluvio_sf <- pluviometrie_entre_2_dates(
+  date_debut = "2025-01-01",
+  date_fin   = "2025-01-31",
+  con = con,
+  taux_completude = 0.8
+)
+
+head(pluvio_sf)
+```
+
+## Krigeage des précipitations
+
+Cette fonction renvoie une estimation par par krigeage de la pluviométrie à 'nimporte quel point à partir des données mesurées aux différentes stations. 
+
+* Il est recommandé de ne pas utiliser cette fonction et de privilégier l'exploitation de données sim2 si on souhaite interpoler les résultats hors stations de mesures. *
+
+Définition d'un point à Rennes :
+
+```{r}
+rennes <- data.frame(
+  lon = -1.6794,
+  lat = 48.1147
+)
+
+rennes_sf <- sf::st_as_sf(
+  rennes,
+  coords = c("lon","lat"),
+  crs = 4326
+)
+
+rennes_l93 <- sf::st_transform(
+  rennes_sf,
+  2154
+)
+```
+
+Interpolation :
+
+```{r eval=FALSE}
+krige_pluie_journaliere(
+  rennes_l93,
+  date = "2026-01-20",
+  con = con
+)
+```
+
+# Accès aux données SIM2
+
+Les données SIM2 sont stockées dans :
+
+- meteo.sim2_grille
+- meteo.sim2_quotidien
+
+Le modèle est calculé sur une maille d'environ 8 km.
+
+# Recherche de la maille la plus proche
+
+Création d'un point :
+
+```{r}
+# Coordonnées approximatives du centre de Redon
+# Lambert 93 (EPSG:2154)
+
+pt <- prepare_point(
+  x = 304000,
+  y = 6748000
+)
+```
+
+Recherche de la maille :
+
+```{r}
+maille <- find_nearest_sim2_cell(
+  con,
+  pt
+)
+
+maille
+```
+
+# Extraction d'une chronique SIM2
+
+```{r}
+sim2 <- get_sim2_from_point(
+  con,
+  x = 351800,
+  y = 6787300
+)
+
+head(sim2)
+```
+
+# Extraction sur une commune
+
+```{r eval=FALSE}
+rennes_sim2 <- get_sim2_from_commune(
+  con,
+  commune_name = "Rennes"
+)
+
+head(rennes_sim2, 3)
+```
+
+# Extraction sur une masse d'eau
+
+```{r eval=FALSE}
+me_sim2 <- get_sim2_from_masse_eau(
+  con,
+  code_me = "FRGR2260"
+)
+
+head(me_sim2, 3)
+
+```
+
+# Hydroclimatologie appliquée au bassin de la Vilaine
+
+Le package fournit également plusieurs fonctions permettant de caractériser le contexte hydroclimatique associé aux prélèvements de qualité de l'eau.
+
+Ces fonctions s'appuient sur les données SIM2 précédemment extraites.
+
+## extraction de la chronique SIM2 à Redon
+
+```{r}
+sim2_redon <- get_sim2_from_point(
+  con,
+  x = 331000,
+  y = 6749000
+)
+
+head(sim2_redon)
+```
+
+## Extraction des données d'humidité des sols
+```{r}
+swi_redon <- get_swi_series(
+  con,
+  point = c(
+    331000,
+    6749000
+  )
+)
+
+head(swi_redon)
+```
+
+## Construction de la climatologie SWI de référence
+
+```{r}
+clim_swi <- compute_swi_climatology(
+  con,
+  point = c(
+    331000,
+    6749000
+  )
+)
+
+head(clim_swi)
+```
+
+# Graph de l'humidité des sols
+
+```{r fig.width=10, fig.height=6}
+plot_swi(
+  con,
+  point = c(
+    331000,
+    6749000
+  ),
+  annees_surlignees = c(1976, 2022, 2026),
+  titre_point = "Redon"
+)
+```
+
+
+# Bilan pluviométrique annuel
+
+Le graphique ci-dessous représente le rapport à la normale des
+précipitations observées sur la maille SIM2 la plus proche de Redon
+pour chaque année hydrologique depuis le début des données disponibles.
+
+Les barres vertes correspondent à des années plus humides que la normale.
+Les barres brunes correspondent à des années plus sèches que la normale.
+
+```{r fig.width=12, fig.height=6}
+
+plot_precipitation_anomaly_by_hydrological_year(
+  con,
+  point = c(
+    331000,
+    6749000
+  ),
+  variable = "preliq",
+  hydro_year_start_month = 9,
+  reference_period = c(
+    1991,
+    2020
+  )
+)
+
+```
+
+
+
+La carte suivante représente le rapport à la normale
+des précipitations sur l'année hydrologique 2025-2026.
+
+Le calcul est effectué sur les mailles SIM2 intersectant le bassin de la Vilaine.
+
+Les cours d'eau de l'inventaire ICE Vilaine sont affichés à partir
+de l'ordre de Strahler 4.
+
+
+
+
+
+
+## chroniques de précipitations mensuelles et écarts à la normale
+
+```{r fig.width=12, fig.height=6}
+
+# Centroïde du bassin de la Vilaine
+graphique <- plot_precip_mensuelles(con)
+
+# Rennes en Lambert 93
+graphique_rennes <- plot_precip_mensuelles(
+  con,
+  point = c(351800, 6787300),
+  date_debut = "2022-01-01",
+  date_fin = "2025-12-31",
+  titre_point = "Rennes"
+)
+
+# Redon en WGS84
+graphique_redon <- plot_precip_mensuelles(
+  con,
+  lon = -2.084,
+  lat = 47.649,
+  date_debut = "2025-10-01",
+  date_fin = "2026-09-30",
+  titre_point = "Redon"
+)
+
+graphique_rennes
+
+graphique_redon
+
+```
+
+
+
+
+# 1. Précipitations : rapport à la normale en % (100 % = normale, palette hydrologique)
+```{r fig.width=12, fig.height=6}
+
+bassin_vilaine <- read_sf(
+  con,
+  schema = "r300_territoire_sage",
+  table = "bassin_vilaine"
+)
+
+# Charger la grille SIM2 avec sa géométrie sf depuis PostgreSQL
+sim2_grid_sf <- sf::st_read(
+  con,
+  query = "
+    SELECT
+      lambx,
+      lamby,
+      geom
+    FROM meteo.sim2_grille
+    WHERE lambx IS NOT NULL
+      AND lamby IS NOT NULL
+      AND geom IS NOT NULL
+  ",
+  geometry_column = "geom"
+)
+
+# S'assurer que le CRS est bien renseigné (Lambert-93, EPSG:2154)
+if (is.na(sf::st_crs(sim2_grid_sf))) {
+  sf::st_crs(sim2_grid_sf) <- 2154
+}
+
+cantache <- get_masse_eau_geometry(con, code_me = "FRGR2260")
+
+
+carte_precip <- plot_sim2_normale_anomaly_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "precip",
+  decouper_territoire = TRUE,
+  strahler_min = 3
+)
+
+print(carte_precip)
+```
+
+
+
+# 2. Température moyenne : écart à la normale en °C (0 °C = normale, palette bleu-blanc-rouge)
+```{r fig.width=12, fig.height=6}
+arz<- get_masse_eau_geometry(con, code_me = "FRGR0137")
+
+carte_temp <- plot_sim2_normale_anomaly_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = cantache,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "t",
+  decouper_territoire = TRUE,
+  strahler_min = 2,
+  couleur_cours_eau = "#2B6CB0"
+)
+
+carte_temp
+
+```
+
+
+# 3. Autre variable de sim2_normales (ex. ETP ou SWI) sur un trimestre
+
+```{r fig.width=12, fig.height=6}
+carte_etp <- plot_sim2_normale_anomaly_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = arz,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "etp",
+  mois = c(6, 7, 8)
+)
+
+carte_etp
+
+```
+
+# Carte humidité des sols
+```{r fig.width=12, fig.height=6}
+carte_swi <- plot_sim2_normale_anomaly_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = cantache,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "swi_q",
+  mois = c(6, 7, 8),
+  decouper_territoire = FALSE,
+  buffer_emprise = 100
+)
+print(carte_swi)
+```
+
+
+
+
+
+# Cartes multipanneaux
+
+## 1. Tous les 4 trimestres de l'année hydrologique sur les précipitations (rapport en %)
+
+```{r fig.width=12, fig.height=6}
+
+multi_trim_precip <- plot_sim2_multipanel_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-10-01"),
+  variable = "precip",
+  echelle = "trimestrielle",
+  decouper_territoire = TRUE,
+  strahler_min = 4,
+  taille_cours_eau = 0.1,
+  ncol = 2
+)
+
+print(multi_trim_precip)
+```
+
+
+## 1. Tous les 4 trimestres de l'année hydrologique sur les précipitations (cumul)
+
+```{r fig.width=12, fig.height=6}
+
+multi_trim_precip <- plot_sim2_multipanel_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = bassin_vilaine,
+  date_debut_hydro_year = as.Date("2025-10-01"),
+  variable = "precip",
+  echelle = "trimestrielle",
+  mode_ecart = "valeur",
+  decouper_territoire = TRUE,
+  strahler_min = 4,
+  taille_cours_eau = 0.1,
+  ncol = 2
+)
+
+print(multi_trim_precip)
+```
+
+
+# 2. Sélection de 2 trimestres précis sur la température moyenne (écart en °C)
+```{r fig.width=12, fig.height=6}
+multi_trim_temp <- plot_sim2_multipanel_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = arz,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "t",
+  echelle = "trimestrielle",
+  periodes = c(4, 1),
+  decouper_territoire = TRUE,
+  ncol = 2
+)
+print(multi_trim_temp)
+```
+
+# 3. Plusieurs mois consécutifs (ex. printemps-été : avril à août) sur l'ETP
+
+```{r fig.width=12, fig.height=6}
+
+multi_mois_etp <- plot_sim2_multipanel_map(
+  con = con,
+  sim2_grid = sim2_grid_sf,
+  territoire = cantache,
+  date_debut_hydro_year = as.Date("2025-09-01"),
+  variable = "etp",
+  echelle = "mensuelle",
+  periodes = 4:8,
+  decouper_territoire = TRUE,
+  strahler_min = 3,
+  ncol = 3
+)
+print(multi_mois_etp)
+```
+
+
+
+
+
+# Extraction sur une masse d'eau
+
+On utilise ici la masse d'eau :
+
+- FRGR2260
+- La Cantache amont
+
+```{r}
+cantache <- get_swi_from_masse_eau(
+  con,
+  code_me = "FRGR2260"
+)
+
+head(cantache)
+```
+
+# Calcul des précipitations cumulées
+
+Calcul du cumul glissant sur 30 jours.
+
+```{r}
+cumuls <- get_precipitations_cumulees(
+  sim2,
+  jours = 30
+)
+
+tail(
+  cumuls[
+    ,
+    c(
+      "date",
+      "cumul"
+    )
+  ]
+)
+```
+
+
+
+# Croisement avec des données qualité
+
+Les données qualité sont généralement associées à une date de prélèvement.
+
+Exemple simplifié :
+
+```{r}
+qualite <- data.frame(
+  date = as.Date(
+    c(
+      "2024-05-10",
+      "2024-06-12",
+      "2024-09-03"
+    )
+  ),
+  MES = c(
+    18,
+    42,
+    75
+  )
+)
+
+metrics <- compute_hydro_climate_metrics(
+  sim2
+)
+
+qualite_meteo <- join_water_quality_with_sim2(
+  qualite,
+  metrics
+)
+
+head(qualite_meteo)
+```
+
+# Diagnostic du contexte hydroclimatique
+
+```{r}
+diagnose_sampling_conditions(
+  pluie_30j = 95,
+  swi = 0.72
+)
+```
+
+Par exemple, un prélèvement réalisé après plusieurs épisodes pluvieux et sur des sols déjà humides pourra être qualifié de contexte humide ou très humide.
+
+# Génération automatique d'un commentaire
+
+```{r}
+generate_hydroclimatic_comment(
+  pluie_30j = 95,
+  swi = 0.72
+)
+```
+
+Cette fonction permet d'automatiser la rédaction des bilans annuels et des diagnostics de masses d'eau.
+
+# Visualisation du contexte hydroclimatique annuel
+
+```{r fig.width=10, fig.height=4}
+
+metrics <- compute_hydro_climate_metrics(
+  sim2
+)
+
+plot_annual_hydroclimatic_context(
+  metrics
+)
+```
+
+# Exemple complet
+
+Le workflow complet peut être résumé ainsi :
+
+```{r eval=FALSE}
+
+sim2 <- get_sim2_from_point(
+  con,
+  x = 304000,
+  y = 6748000
+)
+
+metrics <- compute_hydro_climate_metrics(
+  sim2
+)
+
+qualite_meteo <- join_water_quality_with_sim2(
+  qualite,
+  metrics
+)
+
+commentaire <- generate_hydroclimatic_comment(
+  pluie_30j = qualite_meteo$precip_30j[1],
+  swi = qualite_meteo$hu[1]
+)
+print(commentaire)
+
+```
+
+Ce type d'approche est particulièrement pertinent pour :
+
+- l'interprétation des concentrations en MES ;
+- l'analyse des transferts de phosphore ;
+- l'analyse des épisodes de ruissellement ;
+- les bilans annuels des masses d'eau ;
+- l'analyse des tendances observées sur les UGVA, UGVE et UGVO ;
+- les études d'eutrophisation du bassin de la Vilaine.
+
+
+
+# Précipitations cumulées mobiles
+
+Calcul d'un cumul glissant 30 jours :
+
+```{r}
+sim2_rolling <- compute_rolling_precipitation(
+  sim2,
+  variable = "preliq",
+  window = 30
+)
+```
+
+Visualisation :
+
+```{r fig.width=8, fig.height=4}
+plot_rolling_precipitation(
+  sim2_rolling
+)
+```
+
+# Indice SPI
+
+L'indice SPI (Standardized Precipitation Index, ou indice de précipitations normalisé) mesure le déficit ou l'excédent de pluie par rapport à la normale climatique sur une période donnée. Recommandé par l'Organisation météorologique mondiale (OMM), il permet de comparer facilement des régions et des climats différents.
+
+Le SPI se calcule à partir de séries de précipitations (généralement sur au moins 30 ans) agrégées sur plusieurs pas de temps glissants, comme 1, 3, 6, 12, 24 ou 48 mois :
+• 1 à 2 mois : suivi des sécheresses météorologiques et de l'humidité de surface.
+• 1 à 6 mois : impacts saisonniers et sécheresses agricoles.
+• 6 à 24 mois et plus : sécheresses hydrologiques (débits des cours d'eau, réservoirs, nappes souterraines).
+Les cumuls de pluie sont transformés selon une distribution statistique normalisée (moyenne égale à 0 et écart-type égal à 1), ce qui permet d'interpréter la valeur en nombre d'écarts-types et d'en déduire la rareté de l'événement.
+
+Interprétation des valeurs
+
+• SPI ≥ +2,0 : extrêmement humide
+• De +1,0 à +1,99 : modérément à très humide
+• De -0,99 à +0,99 : proche de la normale
+• De -1,0 à -1,49 : sécheresse modérée
+• De -1,5 à -1,99 : sécheresse sévère
+• SPI ≤ -2,0 : sécheresse extrême
+
+Limites
+
+Le SPI repose uniquement sur les précipitations. Il ne prend pas directement en compte la température ni l'évapotranspiration ; pour intégrer la demande évaporative liée au réchauffement climatique, les climatologues utilisent souvent des indices complémentaires comme le SPEI.
+
+Calcul du SPI sur 12 mois :
+
+```{r compute_spi}
+spi <- compute_spi(
+  sim2,
+  variable = "precip",
+  scale = 12
+)
+```
+
+Visualisation :
+
+```{r fig.width=8, fig.height=4}
+plot_spi(spi)
+```
+
+
+# Déconnexion
+
+```{r}
+disconnect_postgis(con)
+```
+
+# Conclusion
+
+Le package meteo4Vilaine permet maintenant de combiner :
+
+- les observations Météo-France aux stations ;
+- les interpolations spatiales ;
+- les données SIM2 ;
+- les traitements PostgreSQL/PostGIS ;
+- les analyses hydroclimatiques appliquées au bassin de la Vilaine.
+
+Il constitue ainsi une boîte à outils cohérente pour l'analyse climatique, hydrologique et qualité de l'eau à l'échelle du bassin versant.
